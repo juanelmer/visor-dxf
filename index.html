@@ -64,6 +64,12 @@ body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:var(-
 .mchip{position:absolute;top:44px;left:12px;right:12px;margin-inline:auto;width:fit-content;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;padding:8px 12px;border-radius:8px;background:var(--surface);border:1px solid var(--measure);color:var(--fg);font-size:13px;pointer-events:none;font-variant-numeric:tabular-nums}
 .mchip b{font-family:var(--mono);font-weight:500;color:var(--measure);font-size:15px}
 .mchip span{font-family:var(--mono);color:var(--muted)}
+.mchip{pointer-events:auto;align-items:center}
+.mchip .mtxt{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;min-width:0}
+.mchip .mh{font-style:normal;font-weight:600}
+.mchip .mbtns{display:flex;gap:6px;margin-left:auto}
+.mchip button{height:30px;padding:0 10px;border-radius:6px;border:1px solid var(--line);background:var(--raise);color:var(--fg);font:inherit;font-size:13px;font-weight:500;cursor:pointer}
+.mchip button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 .scalebar{position:absolute;left:12px;bottom:12px;display:flex;flex-direction:column;gap:3px;font-family:var(--mono);font-size:11px;color:var(--muted);pointer-events:none}
 #sbar{display:block;height:6px;border:1.5px solid currentColor;border-top:none}
 .toast{position:absolute;left:16px;right:16px;bottom:40px;margin-inline:auto;width:fit-content;max-width:calc(100% - 32px);background:var(--raise);border:1px solid var(--line);padding:9px 14px;border-radius:8px;font-size:14px;box-shadow:0 6px 20px rgb(0 0 0 / .16)}
@@ -178,7 +184,7 @@ const cv = $('#cv'), wrap = $('#wrap'), g = cv.getContext('2d');
 let dpr = 1, W = 0, H = 0;
 let D = null;
 const view = { s: 1, tx: 0, ty: 0 };
-let dirty = true, mode = 'pan', meas = [];
+let dirty = true, mode = 'pan', meas = [], ortho = false, aim = null, hover = null;
 let theme = {}; const colorCache = new Map();
 const UI_FONT = getComputedStyle(document.documentElement).getPropertyValue('--ui').trim() || 'sans-serif';
 const nf = (v, d) => Number(v).toLocaleString('es-ES', { maximumFractionDigits: d, minimumFractionDigits: 0 });
@@ -248,6 +254,44 @@ function bulgeSeg(out,x1,y1,x2,y2,b){
   const n = Math.max(4, Math.ceil(Math.abs(th)/TAU*96));
   for (let i=1;i<=n;i++){ const a=a1+th*i/n; out.push(cx+r*Math.cos(a), cy+r*Math.sin(a)); }
 }
+function bulgeArc(x1,y1,x2,y2,b){
+  const dx=x2-x1, dy=y2-y1, c=Math.hypot(dx,dy); if (c < 1e-12) return null;
+  const th=4*Math.atan(b), h=(c/2)/Math.tan(th/2);
+  const cx=(x1+x2)/2 - dy/c*h, cy=(y1+y2)/2 + dx/c*h;
+  return { cx, cy, r:Math.hypot(x1-cx,y1-cy), a1:Math.atan2(y1-cy,x1-cx), th };
+}
+/* ---------- Índice de referencias (esquinas, centros, medios…) ---------- */
+function gMake(gx,gy,gw,gh){ const cs=Math.max(gw,gh,1e-9)/160; return { gx, gy, cs, ni:Math.ceil(gw/cs)+1, nj:Math.ceil(gh/cs)+1, cells:new Map(), big:[] }; }
+function gAdd(G,id,x0,y0,x1,y1){
+  const cs=G.cs, i0=Math.floor((x0-G.gx)/cs), i1=Math.floor((x1-G.gx)/cs), j0=Math.floor((y0-G.gy)/cs), j1=Math.floor((y1-G.gy)/cs);
+  if ((i1-i0+1)*(j1-j0+1) > 48){ G.big.push(id); return; }
+  for (let i=i0;i<=i1;i++) for (let j=j0;j<=j1;j++){ const k=i*92821+j, a=G.cells.get(k); if (a) a.push(id); else G.cells.set(k,[id]); }
+}
+function gQuery(G,x0,y0,x1,y1,seen,tag,out,max){
+  for (const id of G.big){ if (seen[id]!==tag){ seen[id]=tag; out.push(id); } }
+  const cs=G.cs;
+  const i0=Math.max(-2,Math.floor((x0-G.gx)/cs)), i1=Math.min(G.ni+2,Math.floor((x1-G.gx)/cs));
+  const j0=Math.max(-2,Math.floor((y0-G.gy)/cs)), j1=Math.min(G.nj+2,Math.floor((y1-G.gy)/cs));
+  for (let i=i0;i<=i1;i++) for (let j=j0;j<=j1;j++){
+    const a=G.cells.get(i*92821+j); if (!a) continue;
+    for (const id of a){ if (seen[id]!==tag){ seen[id]=tag; out.push(id); if (out.length>max) return; } }
+  }
+}
+function buildSnap(segs,segL,segP,kx,ky,kt,kl,arcs,lyr,ox,oy,gx,gy,gw,gh){
+  const ns=segL.length, nk=kt.length, na=arcs.length/6;
+  const S={ lyr, tag:0, s:new Float64Array(segs.length), sl:Uint32Array.from(segL), sp:Uint32Array.from(segP),
+    kx:new Float64Array(nk), ky:new Float64Array(nk), kt:Uint8Array.from(kt), kl:Uint32Array.from(kl), a:new Float64Array(arcs),
+    sseen:new Uint32Array(ns), kseen:new Uint32Array(nk), aseen:new Uint32Array(na),
+    sg:gMake(gx,gy,gw,gh), kg:gMake(gx,gy,gw,gh), ag:gMake(gx,gy,gw,gh) };
+  for (let i=0;i<ns;i++){
+    const o=i*4, ax=segs[o]-ox, ay=segs[o+1]-oy, bx=segs[o+2]-ox, by=segs[o+3]-oy;
+    S.s[o]=ax; S.s[o+1]=ay; S.s[o+2]=bx; S.s[o+3]=by;
+    gAdd(S.sg,i,Math.min(ax,bx),Math.min(ay,by),Math.max(ax,bx),Math.max(ay,by));
+  }
+  for (let i=0;i<nk;i++){ const x=kx[i]-ox, y=ky[i]-oy; S.kx[i]=x; S.ky[i]=y; gAdd(S.kg,i,x,y,x,y); }
+  for (let i=0;i<na;i++){ const o=i*6; S.a[o]-=ox; S.a[o+1]-=oy; const r=S.a[o+2]; gAdd(S.ag,i,S.a[o]-r,S.a[o+1]-r,S.a[o]+r,S.a[o+1]+r); }
+  return S;
+}
 function arcPts(cx,cy,r,a0,a1){
   const n = Math.max(8, Math.ceil((a1-a0)/TAU*120)), o=[];
   for (let i=0;i<=n;i++){ const a=a0+(a1-a0)*i/n; o.push(cx+r*Math.cos(a), cy+r*Math.sin(a)); }
@@ -312,7 +356,10 @@ function parseDXF(txt, name){
     target.push(o);
   }
 
-  const prims = [], texts = [], dots = [], snaps = [];
+  const prims = [], texts = [], dots = [];
+  const segs = [], segL = [], segP = [], kx = [], ky = [], kt = [], kl = [], arcs = [];
+  const lidMap = new Map(), lidArr = []; let polyId = 0;
+  const LID = n => { let i = lidMap.get(n); if (i === undefined){ i = lidArr.length; lidMap.set(n,i); lidArr.push(n); } return i; };
   const ensure = n => { if (!layers[n]) layers[n] = { name:n, color:7, tc:null, on:true, n:0 }; return n; };
   const lay = (e,ctx) => { let l=S(e,8,'0'); if (l==='0' && ctx.layer) l=ctx.layer; return ensure(l); };
   const ck = (e,ctx) => {
@@ -326,8 +373,44 @@ function parseDXF(txt, name){
     const w = new Float64Array(loc.length);
     for (let i=0;i<loc.length;i+=2){ const x=loc[i], y=loc[i+1]; w[i]=M[0]*x+M[2]*y+M[4]; w[i+1]=M[1]*x+M[3]*y+M[5]; }
     prims.push({ l, c, p:w, z:!!closed, f:!!fill }); layers[l].n++;
+    if (!fill){
+      const L=LID(l), P=polyId++, n=w.length;
+      for (let i=0;i+3<n;i+=2){ segs.push(w[i],w[i+1],w[i+2],w[i+3]); segL.push(L); segP.push(P); }
+      if (closed && n >= 6){ segs.push(w[n-2],w[n-1],w[0],w[1]); segL.push(L); segP.push(P); }
+    }
   };
-  const snap = (M,x,y) => snaps.push(M[0]*x+M[2]*y+M[4], M[1]*x+M[3]*y+M[5]);
+  const keyW = (x,y,t,l) => { kx.push(x); ky.push(y); kt.push(t); kl.push(LID(l)); };
+  const key = (M,x,y,t,l) => keyW(M[0]*x+M[2]*y+M[4], M[1]*x+M[3]*y+M[5], t, l);
+  /* tipos: 0 extremo · 1 punto medio · 2 centro · 3 cuadrante · 6 nodo */
+  const arcKeys = (M,cx,cy,r,a0,sw,l,full) => {
+    const wx=M[0]*cx+M[2]*cy+M[4], wy=M[1]*cx+M[3]*cy+M[5];
+    keyW(wx,wy,2,l);
+    const k1=Math.hypot(M[0],M[1]), k2=Math.hypot(M[2],M[3]);
+    const uni = Math.abs(k1-k2) <= 1e-6*Math.max(k1,k2) && Math.abs(M[0]*M[2]+M[1]*M[3]) <= 1e-6*k1*k2;
+    if (full){
+      if (uni){ const R=r*k1; keyW(wx+R,wy,3,l); keyW(wx-R,wy,3,l); keyW(wx,wy+R,3,l); keyW(wx,wy-R,3,l); }
+      else for (let q=0;q<4;q++) key(M,cx+r*Math.cos(q*Math.PI/2),cy+r*Math.sin(q*Math.PI/2),3,l);
+    } else {
+      key(M,cx+r*Math.cos(a0),cy+r*Math.sin(a0),0,l);
+      key(M,cx+r*Math.cos(a0+sw),cy+r*Math.sin(a0+sw),0,l);
+      key(M,cx+r*Math.cos(a0+sw/2),cy+r*Math.sin(a0+sw/2),1,l);
+    }
+    if (uni){
+      const sx=cx+r*Math.cos(a0), sy=cy+r*Math.sin(a0);
+      let as=Math.atan2(M[1]*sx+M[3]*sy+M[5]-wy, M[0]*sx+M[2]*sy+M[4]-wx), s=sw*((M[0]*M[3]-M[1]*M[2])<0?-1:1);
+      if (s<0){ as+=s; s=-s; }
+      arcs.push(wx,wy,r*k1,as,Math.min(s,TAU),LID(l));
+    }
+  };
+  const polyKeys = (M,v,closed,l) => {
+    const n=v.length; for (let i=0;i<n;i++) key(M,v[i].x,v[i].y,0,l);
+    const seg=(p,q)=>{
+      if (Math.abs(p.b) < 1e-9) key(M,(p.x+q.x)/2,(p.y+q.y)/2,1,l);
+      else { const A=bulgeArc(p.x,p.y,q.x,q.y,p.b); if (A) arcKeys(M,A.cx,A.cy,A.r,A.a1,A.th,l,false); }
+    };
+    for (let i=0;i<n-1;i++) seg(v[i],v[i+1]);
+    if (closed && n>2) seg(v[n-1],v[0]);
+  };
   const pushText = (M,l,c,x,y,h,rot,ln,ha,va) => {
     const k = Math.sqrt(Math.abs(M[0]*M[3]-M[1]*M[2])) || 1;
     texts.push({ l, c, x:M[0]*x+M[2]*y+M[4], y:M[1]*x+M[3]*y+M[5], h:h*k, r:rot+Math.atan2(M[1],M[0]), ln, ha, va }); layers[l].n++;
@@ -342,7 +425,7 @@ function parseDXF(txt, name){
     switch (t){
       case 'LINE': {
         const l=lay(e,ctx), x1=F(e,10,0), y1=F(e,20,0), x2=F(e,11,0), y2=F(e,21,0);
-        addPoly(l,ck(e,ctx),[x1,y1,x2,y2],false,M); snap(M,x1,y1); snap(M,x2,y2); break;
+        addPoly(l,ck(e,ctx),[x1,y1,x2,y2],false,M); key(M,x1,y1,0,l); key(M,x2,y2,0,l); key(M,(x1+x2)/2,(y1+y2)/2,1,l); break;
       }
       case 'LWPOLYLINE': {
         const v=[]; for (let i=0;i<e.g.length;i+=2){ const c=e.g[i], val=parseFloat(e.g[i+1]);
@@ -351,7 +434,7 @@ function parseDXF(txt, name){
         const closed = I(e,70,0)&1, pts=[v[0].x,v[0].y];
         for (let i=0;i<v.length-1;i++) bulgeSeg(pts,v[i].x,v[i].y,v[i+1].x,v[i+1].y,v[i].b);
         if (closed) bulgeSeg(pts,v[v.length-1].x,v[v.length-1].y,v[0].x,v[0].y,v[v.length-1].b);
-        addPoly(lay(e,ctx),ck(e,ctx),pts,closed,ocs); v.forEach(p=>snap(ocs,p.x,p.y)); break;
+        { const l=lay(e,ctx); addPoly(l,ck(e,ctx),pts,closed,ocs); polyKeys(ocs,v,closed,l); } break;
       }
       case 'POLYLINE': {
         const fl = I(e,70,0);
@@ -362,26 +445,26 @@ function parseDXF(txt, name){
         const closed = fl&1, pts=[v[0].x,v[0].y];
         for (let i=0;i<v.length-1;i++) bulgeSeg(pts,v[i].x,v[i].y,v[i+1].x,v[i+1].y,v[i].b);
         if (closed) bulgeSeg(pts,v[v.length-1].x,v[v.length-1].y,v[0].x,v[0].y,v[v.length-1].b);
-        addPoly(lay(e,ctx),ck(e,ctx),pts,closed,Mx); v.forEach(p=>snap(Mx,p.x,p.y)); break;
+        { const l=lay(e,ctx); addPoly(l,ck(e,ctx),pts,closed,Mx); polyKeys(Mx,v,closed,l); } break;
       }
       case 'CIRCLE': {
         const cx=F(e,10,0), cy=F(e,20,0), r=F(e,40,0); if (!(r>0)) break;
         const pts = arcPts(cx,cy,r,0,TAU); pts.length -= 2;
-        addPoly(lay(e,ctx),ck(e,ctx),pts,true,ocs); snap(ocs,cx,cy);
-        [0,1,2,3].forEach(q=>snap(ocs,cx+r*Math.cos(q*Math.PI/2),cy+r*Math.sin(q*Math.PI/2))); break;
+        { const l=lay(e,ctx); addPoly(l,ck(e,ctx),pts,true,ocs); arcKeys(ocs,cx,cy,r,0,TAU,l,true); } break;
       }
       case 'ARC': {
         const cx=F(e,10,0), cy=F(e,20,0), r=F(e,40,0); if (!(r>0)) break;
         let a0=F(e,50,0)*Math.PI/180, a1=F(e,51,360)*Math.PI/180; while (a1 <= a0) a1 += TAU;
-        addPoly(lay(e,ctx),ck(e,ctx),arcPts(cx,cy,r,a0,a1),false,ocs);
-        snap(ocs,cx,cy); snap(ocs,cx+r*Math.cos(a0),cy+r*Math.sin(a0)); snap(ocs,cx+r*Math.cos(a1),cy+r*Math.sin(a1)); break;
+        { const l=lay(e,ctx); addPoly(l,ck(e,ctx),arcPts(cx,cy,r,a0,a1),false,ocs); arcKeys(ocs,cx,cy,r,a0,a1-a0,l,false); } break;
       }
       case 'ELLIPSE': {
         const cx=F(e,10,0), cy=F(e,20,0), mx=F(e,11,1), my=F(e,21,0), ra=F(e,40,1), sg=F(e,230,1)<0?-1:1;
         let t0=F(e,41,0), t1=F(e,42,TAU); while (t1 <= t0) t1 += TAU;
         const nx=-my*ra*sg, ny=mx*ra*sg, n=Math.max(12,Math.ceil((t1-t0)/TAU*120)), pts=[];
         for (let i=0;i<=n;i++){ const tt=t0+(t1-t0)*i/n, c=Math.cos(tt), s=Math.sin(tt); pts.push(cx+mx*c+nx*s, cy+my*c+ny*s); }
-        addPoly(lay(e,ctx),ck(e,ctx),pts,Math.abs(t1-t0-TAU)<1e-6,M); snap(M,cx,cy); break;
+        { const l=lay(e,ctx), full=Math.abs(t1-t0-TAU)<1e-6; addPoly(l,ck(e,ctx),pts,full,M); key(M,cx,cy,2,l);
+          if (full){ key(M,cx+mx,cy+my,3,l); key(M,cx-mx,cy-my,3,l); key(M,cx+nx,cy+ny,3,l); key(M,cx-nx,cy-ny,3,l); }
+          else { key(M,pts[0],pts[1],0,l); key(M,pts[pts.length-2],pts[pts.length-1],0,l); } } break;
       }
       case 'SPLINE': {
         const deg=I(e,71,3), U=[], W=[], P=[], Fp=[];
@@ -392,7 +475,7 @@ function parseDXF(txt, name){
         let pts = P.length >= 2 ? nurbs(deg,U,P) : null;
         if (!pts) pts = P.length >= 2 ? P.flatMap(p=>[p[0],p[1]]) : Fp.flatMap(p=>[p[0],p[1]]);
         if (pts.length < 4) break;
-        addPoly(lay(e,ctx),ck(e,ctx),pts,false,M); snap(M,pts[0],pts[1]); snap(M,pts[pts.length-2],pts[pts.length-1]); break;
+        { const l=lay(e,ctx); addPoly(l,ck(e,ctx),pts,false,M); key(M,pts[0],pts[1],0,l); key(M,pts[pts.length-2],pts[pts.length-1],0,l); } break;
       }
       case 'LEADER': {
         const pts=[]; for (let i=0;i<e.g.length;i+=2){ const c=e.g[i]; if (c===10) pts.push(parseFloat(e.g[i+1]),0); else if (c===20 && pts.length) pts[pts.length-1]=parseFloat(e.g[i+1]); }
@@ -400,7 +483,7 @@ function parseDXF(txt, name){
       }
       case 'POINT': {
         const l=lay(e,ctx), x=F(e,10,0), y=F(e,20,0);
-        dots.push({ l, c:ck(e,ctx), x:M[0]*x+M[2]*y+M[4], y:M[1]*x+M[3]*y+M[5] }); layers[l].n++; snap(M,x,y); break;
+        dots.push({ l, c:ck(e,ctx), x:M[0]*x+M[2]*y+M[4], y:M[1]*x+M[3]*y+M[5] }); layers[l].n++; key(M,x,y,6,l); break;
       }
       case 'SOLID': case 'TRACE': {
         const p1=[F(e,10,0),F(e,20,0)], p2=[F(e,11,0),F(e,21,0)], p3=[F(e,12,0),F(e,22,0)], p4=[F(e,13,p3[0]),F(e,23,p3[1])];
@@ -466,10 +549,10 @@ function parseDXF(txt, name){
     const a=p.p; gr.path.moveTo(a[0]-ox,a[1]-oy); for (let i=2;i<a.length;i+=2) gr.path.lineTo(a[i]-ox,a[i+1]-oy); if (p.z) gr.path.closePath();
   }
   texts.forEach(t=>{ t.x-=ox; t.y-=oy; }); dots.forEach(d=>{ d.x-=ox; d.y-=oy; });
-  const sn = new Float64Array(snaps.length); for (let i=0;i<snaps.length;i+=2){ sn[i]=snaps[i]-ox; sn[i+1]=snaps[i+1]-oy; }
+  const SI = buildSnap(segs,segL,segP,kx,ky,kt,kl,arcs,lidArr.map(n=>layers[n]),ox,oy,minx-ox,miny-oy,maxx-minx,maxy-miny);
   const groupsArr = [...groups.values()].sort((a,b)=>(a.f===b.f?0:a.f?-1:1));
 
-  return { name, hdr, layers, groups:groupsArr, texts, dots, snaps:sn, ox, oy, total, counts, skipped,
+  return { name, hdr, layers, groups:groupsArr, texts, dots, snap:SI, ox, oy, total, counts, skipped,
     ext:{ w:maxx-minx, h:maxy-miny }, units: UNITS[+hdr.$INSUNITS] || UNITS[0], version: VERS[hdr.$ACADVER] || hdr.$ACADVER || '—' };
 }
 
@@ -577,12 +660,7 @@ function render(){
       }
     }
     g.setTransform(dpr,0,0,dpr,0,0);
-    if (meas.length){
-      g.strokeStyle=theme.meas; g.fillStyle=theme.meas; g.lineWidth=2;
-      const P = meas.map(p=>toScreen(p[0],p[1]));
-      if (P.length===2){ g.setLineDash([7,5]); g.beginPath(); g.moveTo(P[0][0],P[0][1]); g.lineTo(P[1][0],P[1][1]); g.stroke(); g.setLineDash([]); }
-      P.forEach(([x,y])=>{ g.beginPath(); g.arc(x,y,6,0,TAU); g.stroke(); g.beginPath(); g.arc(x,y,2,0,TAU); g.fill(); });
-    }
+    drawMeasure();
   }
   updateScaleBar();
 }
@@ -599,41 +677,190 @@ function showCoord(sx,sy){
 }
 
 /* ---------- Medir ---------- */
-function nearestSnap(x,y){
-  const thr = 16/view.s; let best=-1, bd=thr*thr; const a=D.snaps;
-  for (let i=0;i<a.length;i+=2){ const dx=a[i]-x, dy=a[i+1]-y, d=dx*dx+dy*dy; if (d<bd){ bd=d; best=i; } }
-  return best>=0 ? [a[best],a[best+1]] : [x,y];
+const SNAPNAME = ['Extremo','Punto medio','Centro','Cuadrante','Intersección','Cercano','Nodo'];
+const PEN = [0,3,0,5,0,20,0];
+function snapAt(sx,sy,R){
+  const S = D && D.snap; if (!S) return null;
+  const [px,py] = toWorld(sx,sy), s = view.s, rw = R/s, tag = ++S.tag;
+  const x0=px-rw, y0=py-rw, x1=px+rw, y1=py+rw;
+  let best = null, bs = Infinity;
+  const take = (x,y,t,d) => { const sc = d + PEN[t]; if (sc < bs){ bs = sc; best = { x, y, t }; } };
+  const ids = [];
+  gQuery(S.kg,x0,y0,x1,y1,S.kseen,tag,ids,8000);
+  for (const i of ids){
+    if (!S.lyr[S.kl[i]].on) continue;
+    const d = Math.hypot(S.kx[i]-px, S.ky[i]-py)*s; if (d <= R) take(S.kx[i],S.ky[i],S.kt[i],d);
+  }
+  ids.length = 0; gQuery(S.sg,x0,y0,x1,y1,S.sseen,tag,ids,8000);
+  const A = S.s, near = [];
+  for (const i of ids){
+    if (!S.lyr[S.sl[i]].on) continue;
+    const o=i*4, ax=A[o], ay=A[o+1], vx=A[o+2]-ax, vy=A[o+3]-ay, L2=vx*vx+vy*vy;
+    let u = L2 > 0 ? ((px-ax)*vx+(py-ay)*vy)/L2 : 0; u = u<0?0:u>1?1:u;
+    const qx=ax+u*vx, qy=ay+u*vy, d=Math.hypot(qx-px,qy-py)*s;
+    if (d <= R){ take(qx,qy,5,d); if (near.length < 160) near.push(i); }
+  }
+  for (let m=0;m<near.length;m++) for (let n=m+1;n<near.length;n++){
+    const i=near[m], j=near[n]; if (S.sp[i]===S.sp[j]) continue;
+    const o=i*4, p=j*4, ax=A[o], ay=A[o+1], rx=A[o+2]-ax, ry=A[o+3]-ay, cx=A[p], cy=A[p+1], qx=A[p+2]-cx, qy=A[p+3]-cy;
+    const den = rx*qy - ry*qx; if (Math.abs(den) <= 1e-9*Math.hypot(rx,ry)*Math.hypot(qx,qy)) continue;
+    const t = ((cx-ax)*qy - (cy-ay)*qx)/den, u = ((cx-ax)*ry - (cy-ay)*rx)/den;
+    if (t < -1e-9 || t > 1+1e-9 || u < -1e-9 || u > 1+1e-9) continue;
+    const ix=ax+t*rx, iy=ay+t*ry, d=Math.hypot(ix-px,iy-py)*s; if (d <= R) take(ix,iy,4,d);
+  }
+  ids.length = 0; gQuery(S.ag,x0,y0,x1,y1,S.aseen,tag,ids,4000);
+  const big = Math.max(W,H)*0.7;
+  for (const i of ids){
+    const o=i*6; if (!S.lyr[S.a[o+5]].on) continue;
+    const cx=S.a[o], cy=S.a[o+1], r=S.a[o+2]; if (r*s > big) continue;
+    const ed = Math.abs(Math.hypot(px-cx,py-cy) - r)*s; if (ed > R) continue;
+    if (S.a[o+4] < TAU-1e-9){ let an = Math.atan2(py-cy,px-cx) - S.a[o+3]; an = ((an%TAU)+TAU)%TAU; if (an > S.a[o+4]+0.05) continue; }
+    take(cx,cy,2,ed+9);
+  }
+  return best;
 }
+const AIM_OFF = 72;
+const snapR = t => t.startsWith('touch') ? 34 : 14;
+function aimAt(sx,sy,type){
+  const ay = type === 'touch' ? sy - AIM_OFF : sy;
+  return { fx:sx, fy:sy, ax:sx, ay, type, s: snapAt(sx, ay, snapR(type)) };
+}
+function aimWorld(a){ if (a.s) return { x:a.s.x, y:a.s.y, t:a.s.t }; const [x,y] = toWorld(a.ax,a.ay); return { x, y, t:-1 }; }
+function ortho2(a,b){
+  if (!ortho) return [a,b];
+  const dx=b.x-a.x, dy=b.y-a.y;
+  return [a, Math.abs(dx) >= Math.abs(dy) ? { x:b.x, y:a.y, t:b.t } : { x:a.x, y:b.y, t:b.t }];
+}
+function placePoint(pt){ if (meas.length >= 2) meas = []; meas.push(pt); updateMeasureChip(); dirty = true; }
+const unitTxt = () => D && D.units[0] ? ' '+D.units[0] : '';
+const fmtLen = v => nf(v,3) + unitTxt();
+let lastPtrType = 'mouse';
 function updateMeasureChip(){
   const chip = $('#mchip');
   if (mode !== 'measure'){ chip.hidden = true; return; }
   chip.hidden = false;
-  if (meas.length < 2){ chip.innerHTML = meas.length ? 'Toca el segundo punto' : 'Toca el primer punto · se ajusta a vértices y centros'; return; }
-  const [a,b]=meas, dx=b[0]-a[0], dy=b[1]-a[1], dist=Math.hypot(dx,dy);
-  let ang = Math.atan2(dy,dx)*180/Math.PI; if (ang<0) ang+=360;
-  const u = D.units[0] ? ' '+D.units[0] : '';
-  chip.innerHTML = `<b>${nf(dist,3)}${u}</b><span>ΔX ${nf(dx,3)}</span><span>ΔY ${nf(dy,3)}</span><span>${nf(ang,2)}°</span>`;
+  const touch = lastPtrType === 'touch';
+  let txt;
+  if (meas.length < 2){
+    txt = meas.length ? '<i class="mh">Segundo punto</i>' :
+      (touch ? '<i class="mh">Primer punto</i> Toca, o mantén y arrastra para afinar' : '<i class="mh">Primer punto</i> Clic en esquina, centro o punto medio');
+  } else {
+    const [a,b] = ortho2(meas[0],meas[1]), dx=b.x-a.x, dy=b.y-a.y;
+    let ang = Math.atan2(dy,dx)*180/Math.PI; if (ang < 0) ang += 360;
+    txt = `<b>${fmtLen(Math.hypot(dx,dy))}</b><span>ΔX ${nf(Math.abs(dx),3)}</span><span>ΔY ${nf(Math.abs(dy),3)}</span><span>${nf(ang,2)}°</span>`;
+  }
+  chip.innerHTML = `<div class="mtxt">${txt}</div><div class="mbtns"><button id="mOrto" aria-pressed="${ortho}">Orto</button>${meas.length ? '<button id="mClr">Borrar</button>' : ''}</div>`;
+  $('#mOrto').onclick = () => { ortho = !ortho; updateMeasureChip(); dirty = true; };
+  const c = $('#mClr'); if (c) c.onclick = () => { meas = []; updateMeasureChip(); dirty = true; };
+}
+function rrect(x,y,w,h,r){ g.beginPath(); if (g.roundRect) g.roundRect(x,y,w,h,r); else g.rect(x,y,w,h); }
+function pill(txt,x,y,align){
+  g.save(); g.setLineDash([]);
+  g.font = `600 12px ${UI_FONT}`;
+  const w = g.measureText(txt).width + 12, h = 20;
+  let L = align === 'left' ? x : align === 'right' ? x - w : x - w/2;
+  L = Math.max(4, Math.min(W - w - 4, L)); const T = Math.max(4, Math.min(H - h - 4, y - h/2));
+  g.globalAlpha = .94; g.fillStyle = theme.bg; rrect(L,T,w,h,5); g.fill();
+  g.globalAlpha = 1; g.strokeStyle = theme.meas; g.lineWidth = 1; rrect(L,T,w,h,5); g.stroke();
+  g.fillStyle = theme.meas; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(txt, L+6, T+h/2+0.5);
+  g.restore();
+}
+function marker(x,y,t){
+  const r = 7; g.beginPath();
+  switch (t){
+    case 0: g.rect(x-r,y-r,2*r,2*r); break;
+    case 1: g.moveTo(x,y-r); g.lineTo(x+r,y+r*.75); g.lineTo(x-r,y+r*.75); g.closePath(); break;
+    case 2: g.arc(x,y,r,0,TAU); break;
+    case 3: g.moveTo(x,y-r); g.lineTo(x+r,y); g.lineTo(x,y+r); g.lineTo(x-r,y); g.closePath(); break;
+    case 4: g.moveTo(x-r,y-r); g.lineTo(x+r,y+r); g.moveTo(x+r,y-r); g.lineTo(x-r,y+r); break;
+    case 5: g.moveTo(x-r,y-r); g.lineTo(x+r,y-r); g.lineTo(x-r,y+r); g.lineTo(x+r,y+r); g.closePath(); break;
+    case 6: g.arc(x,y,r,0,TAU); g.moveTo(x-r*.7,y-r*.7); g.lineTo(x+r*.7,y+r*.7); g.moveTo(x+r*.7,y-r*.7); g.lineTo(x-r*.7,y+r*.7); break;
+  }
+  g.stroke();
+}
+function drawDim(a,b,live){
+  const [ax,ay] = toScreen(a.x,a.y), [bx,by] = toScreen(b.x,b.y);
+  const dx = b.x-a.x, dy = b.y-a.y;
+  g.strokeStyle = theme.meas; g.lineWidth = 1.6;
+  if (!ortho && Math.abs(bx-ax) > 10 && Math.abs(by-ay) > 10){
+    g.save(); g.globalAlpha = .65; g.setLineDash([5,4]);
+    g.beginPath(); g.moveTo(ax,ay); g.lineTo(bx,ay); g.lineTo(bx,by); g.stroke(); g.restore();
+    pill('ΔX ' + nf(Math.abs(dx),3), (ax+bx)/2, by < ay ? ay+15 : ay-15);
+    pill('ΔY ' + nf(Math.abs(dy),3), bx > ax ? bx+8 : bx-8, (ay+by)/2, bx > ax ? 'left' : 'right');
+  }
+  g.setLineDash(live ? [7,5] : []);
+  g.beginPath(); g.moveTo(ax,ay); g.lineTo(bx,by); g.stroke(); g.setLineDash([]);
+  const len = Math.hypot(bx-ax, by-ay);
+  if (len > 2){
+    const nx = -(by-ay)/len, ny = (bx-ax)/len, k = (ny > 0 ? -1 : 1) * 16;
+    pill(fmtLen(Math.hypot(dx,dy)), (ax+bx)/2 + nx*k, (ay+by)/2 + ny*k);
+  }
+}
+function drawMeasure(){
+  if (mode !== 'measure') return;
+  g.save();
+  const cur = aim || hover;
+  const live = cur && meas.length === 1 ? aimWorld(cur) : null;
+  const A = meas[0], B = meas[1] || live;
+  if (A && B){ const [a,b] = ortho2(A,B); drawDim(a, b, !meas[1]); }
+  g.strokeStyle = theme.meas; g.fillStyle = theme.meas; g.lineWidth = 2;
+  for (const p of (meas.length === 2 ? ortho2(meas[0],meas[1]) : meas)){
+    const [x,y] = toScreen(p.x,p.y); g.beginPath(); g.arc(x,y,3,0,TAU); g.fill();
+  }
+  if (cur){
+    if (aim && aim.type === 'touch'){
+      g.save(); g.globalAlpha = .4; g.lineWidth = 1; g.setLineDash([3,4]);
+      g.beginPath(); g.moveTo(aim.fx, aim.fy - 20); g.lineTo(aim.ax, aim.ay + 12); g.stroke(); g.restore();
+    }
+    const c = 16, gap = 4, x = cur.ax, y = cur.ay;
+    g.lineWidth = 1.2; g.beginPath();
+    g.moveTo(x-c,y); g.lineTo(x-gap,y); g.moveTo(x+gap,y); g.lineTo(x+c,y);
+    g.moveTo(x,y-c); g.lineTo(x,y-gap); g.moveTo(x,y+gap); g.lineTo(x,y+c); g.stroke();
+    if (cur.s){
+      const [sx,sy] = toScreen(cur.s.x,cur.s.y);
+      g.lineWidth = 2.2; marker(sx,sy,cur.s.t);
+      pill(SNAPNAME[cur.s.t], sx+12, sy-18, 'left');
+    }
+  }
+  g.restore();
 }
 
 /* ---------- Gestos ---------- */
 const ptrs = new Map(); let pinch=null, moved=false, lastTap=null;
+function showCoordW(p){ if (!D || !p) return; const d=decimals(); $('#coord').textContent = `X ${nf(p.x+D.ox,d)}   Y ${nf(p.y+D.oy,d)}`; }
 cv.addEventListener('pointerdown', e => {
   cv.setPointerCapture(e.pointerId);
+  if (lastPtrType !== e.pointerType){ lastPtrType = e.pointerType; updateMeasureChip(); }
   ptrs.set(e.pointerId, { x:e.offsetX, y:e.offsetY, x0:e.offsetX, y0:e.offsetY });
-  if (ptrs.size === 1) moved = false;
+  if (ptrs.size === 1){
+    moved = false;
+    if (mode === 'measure' && D && e.pointerType === 'touch'){
+      aim = aimAt(e.offsetX, e.offsetY, 'touch'); aim.t0 = performance.now(); aim.moved = false; hover = null; dirty = true;
+    }
+  }
   if (ptrs.size === 2){
-    moved = true; const [p,q]=[...ptrs.values()], mx=(p.x+q.x)/2, my=(p.y+q.y)/2;
-    const [wx,wy]=toWorld(mx,my); pinch = { d0:Math.hypot(p.x-q.x,p.y-q.y)||1, s0:view.s, wx, wy };
+    aim = null; moved = true; const [p,q]=[...ptrs.values()], mx=(p.x+q.x)/2, my=(p.y+q.y)/2;
+    const [wx,wy]=toWorld(mx,my); pinch = { d0:Math.hypot(p.x-q.x,p.y-q.y)||1, s0:view.s, wx, wy }; dirty = true;
   }
   showCoord(e.offsetX,e.offsetY);
 });
 cv.addEventListener('pointermove', e => {
-  showCoord(e.offsetX,e.offsetY);
-  const p = ptrs.get(e.pointerId); if (!p) return;
+  const p = ptrs.get(e.pointerId);
+  if (!p){
+    if (mode === 'measure' && D && e.pointerType !== 'touch'){ hover = aimAt(e.offsetX,e.offsetY,e.pointerType); showCoordW(aimWorld(hover)); dirty = true; }
+    else showCoord(e.offsetX,e.offsetY);
+    return;
+  }
   const dx=e.offsetX-p.x, dy=e.offsetY-p.y; p.x=e.offsetX; p.y=e.offsetY;
   if (ptrs.size === 1 && !pinch){
+    if (aim){
+      const t0 = aim.t0, mv = aim.moved || Math.hypot(p.x-p.x0,p.y-p.y0) > 8;
+      aim = aimAt(e.offsetX, e.offsetY, 'touch'); aim.t0 = t0; aim.moved = mv;
+      showCoordW(aimWorld(aim)); dirty = true; return;
+    }
     if (Math.hypot(p.x-p.x0,p.y-p.y0) > 6) moved = true;
-    if (moved){ view.tx+=dx; view.ty+=dy; dirty=true; }
+    if (moved){ view.tx+=dx; view.ty+=dy; hover = null; dirty=true; }
+    showCoord(e.offsetX,e.offsetY);
   } else if (ptrs.size === 2 && pinch){
     const [a,b]=[...ptrs.values()], mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
     view.s = Math.min(1e9, Math.max(1e-9, pinch.s0*Math.hypot(a.x-b.x,a.y-b.y)/pinch.d0));
@@ -644,16 +871,20 @@ function endPtr(e){
   const p = ptrs.get(e.pointerId); if (!p) return;
   ptrs.delete(e.pointerId);
   if (ptrs.size < 2) pinch = null;
-  if (ptrs.size === 0 && !moved && e.type === 'pointerup') tap(e.offsetX, e.offsetY);
+  if (ptrs.size === 0 && e.type === 'pointerup'){
+    if (aim){
+      const quick = !aim.moved && performance.now() - aim.t0 < 350;
+      placePoint(aimWorld(quick ? aimAt(aim.fx, aim.fy, 'touch-tap') : aim));
+      aim = null;
+    } else if (!moved) tap(e.offsetX, e.offsetY, e.pointerType);
+  }
+  if (e.type === 'pointercancel') aim = null;
+  dirty = true;
 }
 cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr);
-function tap(sx,sy){
+function tap(sx,sy,type){
   if (!D) return;
-  if (mode === 'measure'){
-    const [x,y] = toWorld(sx,sy), pt = nearestSnap(x,y);
-    if (meas.length >= 2) meas = [];
-    meas.push(pt); updateMeasureChip(); dirty = true; return;
-  }
+  if (mode === 'measure'){ placePoint(aimWorld(aimAt(sx,sy,type === 'touch' ? 'touch-tap' : type))); return; }
   const now = performance.now();
   if (lastTap && now-lastTap.t < 320 && Math.hypot(sx-lastTap.x,sy-lastTap.y) < 30){ zoomAt(sx,sy,2); lastTap=null; }
   else lastTap = { t:now, x:sx, y:sy };
@@ -662,9 +893,10 @@ function zoomAt(sx,sy,k){
   const [wx,wy] = toWorld(sx,sy);
   view.s = Math.min(1e9, Math.max(1e-9, view.s*k));
   view.tx = sx - wx*view.s; view.ty = sy + wy*view.s; dirty = true;
+  if (hover) hover = aimAt(hover.fx, hover.fy, hover.type);
 }
 cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY*0.0015)); }, { passive:false });
-cv.addEventListener('pointerleave', () => { if (!ptrs.size && D) $('#coord').textContent = 'X —   Y —'; });
+cv.addEventListener('pointerleave', () => { if (!ptrs.size){ hover = null; dirty = true; if (D) $('#coord').textContent = 'X —   Y —'; } });
 
 /* ---------- Paneles ---------- */
 const sheets = { layers:$('#sh-layers'), info:$('#sh-info') };
@@ -677,7 +909,7 @@ $('#tInfo').onclick = () => openSheet('info');
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => openSheet(null));
 $('#tFit').onclick = fit;
 $('#tMeasure').onclick = () => {
-  mode = mode==='measure' ? 'pan' : 'measure'; meas = [];
+  mode = mode==='measure' ? 'pan' : 'measure'; meas = []; aim = null; hover = null;
   $('#tMeasure').setAttribute('aria-pressed', mode==='measure');
   wrap.classList.toggle('measuring', mode==='measure');
   if (mode==='measure') openSheet(null);
