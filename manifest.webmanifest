@@ -1,7 +1,7 @@
 {
   "name": "Visor DXF",
   "short_name": "Visor DXF",
-  "description": "Visor de planos DXF: zoom con los dedos, capas y medición.",
+  "description": "Visor y editor de planos DXF: dibujar, modificar, acotar, medir y guardar DXF.",
   "lang": "es",
   "start_url": "./",
   "scope": "./",
