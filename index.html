@@ -744,6 +744,13 @@ async function loadFile(f){
     toast(`${f.name} · ${Object.values(d.counts).reduce((a,b)=>a+b,0).toLocaleString('es-ES')} entidades`);
   } catch(err){ toast(err.message || 'No se pudo leer el archivo.', true); }
 }
+/* Abrir con… (Windows, app instalada) */
+if ('launchQueue' in window && 'files' in LaunchParams.prototype) {
+  launchQueue.setConsumer(async params => {
+    if (!params.files || !params.files.length) return;
+    try { loadFile(await params.files[0].getFile()); } catch(_) { toast('No se pudo abrir el archivo.', true); }
+  });
+}
 $('#fileIn').addEventListener('change', e => { loadFile(e.target.files[0]); e.target.value=''; });
 let dragN = 0;
 window.addEventListener('dragenter', e => { e.preventDefault(); dragN++; $('#drop').hidden=false; });
