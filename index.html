@@ -70,6 +70,10 @@ button{font:inherit;color:inherit}
 #cv{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 #cv.pan{cursor:grabbing}
 .hud{position:absolute;top:8px;left:12px;font-family:var(--mono);font-size:12px;color:var(--muted);background:color-mix(in srgb,var(--surface) 82%,transparent);padding:4px 8px;border-radius:6px;pointer-events:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dimbox{position:absolute;z-index:12;display:flex;gap:4px;padding:5px;background:var(--raise);border:1.5px solid var(--sel);border-radius:8px;box-shadow:0 6px 18px rgb(0 0 0 / .2)}
+.dimbox input{width:92px;height:30px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font-family:var(--mono);font-size:14px}
+.dimbox button{width:30px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--raise);cursor:pointer;font-size:14px}
+.dimbox #dimok{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 .skstat{position:absolute;top:36px;left:12px;max-width:calc(100% - 80px);font-size:12px;font-weight:600;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--surface) 88%,transparent);border:1px solid var(--line);pointer-events:none;color:var(--sel)}
 .skstat.full{color:var(--cad-ink)}
 .skstat.over{color:var(--bad);border-color:var(--bad)}
@@ -188,6 +192,7 @@ button{font:inherit;color:inherit}
       <button id="fSnap" aria-label="Referencias a objetos" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="8" y="8" width="8" height="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span class="lbl">Referencias · F3</span></button>
     </div>
     <div class="result" id="result" hidden></div>
+    <div class="dimbox" id="dimbox" hidden><input id="dimin" inputmode="decimal" autocomplete="off" aria-label="Valor de la cota"><button type="button" id="dimok" aria-label="Aceptar">✓</button><button type="button" id="dimx" aria-label="Cancelar">✕</button></div>
     <div class="scalebar"><i id="sbar"></i><span id="slabel"></span></div>
     <div class="toast" id="toast" hidden></div>
     <div class="drop" id="drop" hidden>Suelta el archivo DXF</div>
@@ -1771,12 +1776,27 @@ function skEqs(){
         break;
       case 'col': add([...lDeps(e1),...lDeps(e2)], () => skCross(e1, e2.p[0])); add([...lDeps(e1),...lDeps(e2)], () => skCross(e1, e2.p[1])); break;
       case 'conc': { const c1=e1.p[0], c2=e2.p[0]; add([...DP(c1),...DP(c2)], () => c1.x-c2.x); add([...DP(c1),...DP(c2)], () => c1.y-c2.y); break; }
-      case 'tan':
-        if (skIsLine(e1)) add([...lDeps(e1),...rDeps(e2)], () => r.s*skCross(e1, e2.p[0]) - skR(e2));
-        else add([...rDeps(e1),...rDeps(e2)], () => { const d = hyp(e1.p[0].x-e2.p[0].x, e1.p[0].y-e2.p[0].y); return r.k === 'ext' ? d - (skR(e1)+skR(e2)) : d - r.s*(skR(e1)-skR(e2)); });
+      case 'tan': {
+        /* si comparten un extremo, la tangencia se expresa como perpendicularidad en ese punto (la forma por distancia es degenerada ahí) */
+        if (skIsLine(e1)){
+          const P = e2.t === 'arc' ? [e2.p[1], e2.p[2]].find(q => e1.p.includes(q)) : null;
+          if (P) add([...lDeps(e1),...DP(e2.p[0])], () => { const u = skUv(e1), c = e2.p[0]; return (c.x-P.x)*u[0] + (c.y-P.y)*u[1]; });
+          else add([...lDeps(e1),...rDeps(e2)], () => r.s*skCross(e1, e2.p[0]) - skR(e2));
+        } else {
+          const P = e1.t === 'arc' && e2.t === 'arc' ? [e1.p[1], e1.p[2]].find(q => q === e2.p[1] || q === e2.p[2]) : null;
+          if (P) add([...DP(e1.p[0]),...DP(e2.p[0]),...DP(P)], () => { const a = e1.p[0], b = e2.p[0], vx = b.x-P.x, vy = b.y-P.y, l = hyp(vx,vy) || 1e-12; return ((a.x-P.x)*vy - (a.y-P.y)*vx)/l; });
+          else add([...rDeps(e1),...rDeps(e2)], () => { const d = hyp(e1.p[0].x-e2.p[0].x, e1.p[0].y-e2.p[0].y); return r.k === 'ext' ? d - (skR(e1)+skR(e2)) : d - r.s*(skR(e1)-skR(e2)); });
+        }
         break;
+      }
       case 'mid': { const [a,b] = e1.p; add([...DP(p1),...DP(a),...DP(b)], () => p1.x-(a.x+b.x)/2); add([...DP(p1),...DP(a),...DP(b)], () => p1.y-(a.y+b.y)/2); break; }
       case 'onl': add([...DP(p1),...lDeps(e1)], () => skCross(e1, p1)); break;
+      case 'sym': {
+        const dp = [...DP(p1),...DP(p2),...lDeps(e1)];
+        add(dp, () => skCross(e1, { x:(p1.x+p2.x)/2, y:(p1.y+p2.y)/2 }));
+        add(dp, () => { const u = skUv(e1); return (p2.x-p1.x)*u[0] + (p2.y-p1.y)*u[1]; });
+        break;
+      }
       case 'onc': add([...DP(p1),...rDeps(e1)], () => hyp(p1.x-e1.p[0].x, p1.y-e1.p[0].y) - skR(e1)); break;
     }
   }
@@ -1913,7 +1933,7 @@ function skPushUndo(before, label){
 function skMutate(label, fn, opts){
   opts = opts || {};
   const before = skSnapshot(), m0 = SKA.m, r0 = SKA.rank;
-  fn();
+  try { fn(); } catch (err){ console.error(err); skRestore(before); skAnalyze(); dirty = true; return 'conflict'; }
   const sol = skSolve(); skAnalyze();
   if (!sol.ok){ skRestore(before); skAnalyze(); dirty = true; return 'conflict'; }
   if (opts.checkRedundant && SKA.rank - r0 < SKA.m - m0){ skRestore(before); skAnalyze(); dirty = true; return 'redundant'; }
@@ -1995,10 +2015,28 @@ function skSnapAt(sx, sy, R, base){
   }
   if (best) return best;
   const docS = snapAt(sx, sy, Math.min(R, 16), base), docClose = docS && docS.t !== 5 && dist(docS.p, p)*s <= 6;
-  if (base && !docClose){
+  if (docClose) return { kind:'doc', p:docS.p, t:docS.t, label:SNAPNAME[docS.t] };
+  /* inferencias: horizontal/vertical respecto al punto anterior y alineación con otros puntos (líneas punteadas) */
+  let hv = null, gx = null, gy = null;
+  if (base){
     const bs = toScreen(base[0], base[1]);
-    if (Math.abs(sy-bs[1]) < 9 && Math.abs(sx-bs[0]) > 14) return { kind:'h', h:true, p:[p[0], base[1]], t:-1, label:'Horizontal' };
-    if (Math.abs(sx-bs[0]) < 9 && Math.abs(sy-bs[1]) > 14) return { kind:'v', v:true, p:[base[0], p[1]], t:-1, label:'Vertical' };
+    if (Math.abs(sy-bs[1]) < 9 && Math.abs(sx-bs[0]) > 14) hv = 'h';
+    else if (Math.abs(sx-bs[0]) < 9 && Math.abs(sy-bs[1]) > 14) hv = 'v';
+  }
+  let bxd = 7, byd = 7;
+  for (const q of SK.pts){
+    if (base && Math.abs(q.x-base[0]) < 1e-9 && Math.abs(q.y-base[1]) < 1e-9) continue;
+    const qs = toScreen(q.x, q.y);
+    if (hv !== 'v' && Math.abs(qs[0]-sx) < bxd && Math.abs(qs[1]-sy) > 14){ bxd = Math.abs(qs[0]-sx); gx = q; }
+    if (hv !== 'h' && Math.abs(qs[1]-sy) < byd && Math.abs(qs[0]-sx) > 14){ byd = Math.abs(qs[1]-sy); gy = q; }
+  }
+  if (hv || gx || gy){
+    const out = [p[0], p[1]], guides = [];
+    if (hv === 'h') out[1] = base[1]; if (hv === 'v') out[0] = base[0];
+    if (gx){ out[0] = gx.x; guides.push(XY(gx)); }
+    if (gy){ out[1] = gy.y; guides.push(XY(gy)); }
+    const lab = hv === 'h' ? 'Horizontal' : hv === 'v' ? 'Vertical' : '';
+    return { kind:hv || 'align', h:hv === 'h', v:hv === 'v', p:out, t:-1, label:lab, guides };
   }
   if (docS && docS.t !== 5) return { kind:'doc', p:docS.p, t:docS.t, label:SNAPNAME[docS.t] };
   bd = R;
@@ -2133,8 +2171,8 @@ function skBuildDim(a, b, pos){
 }
 
 /* ---------- Relaciones manuales ---------- */
-const REL_SYM = { h:'H', v:'V', hp:'H', vp:'V', par:'∥', perp:'⊥', eq:'=', col:'≡', conc:'◎', tan:'T', mid:'M', onl:'C', onc:'C', fix:'F' };
-const REL_NAME = { h:'Horizontal', v:'Vertical', hp:'Horizontal', vp:'Vertical', par:'Paralela', perp:'Perpendicular', eq:'Igual', col:'Colineal', conc:'Concéntrica', tan:'Tangente', mid:'Punto medio', onl:'Coincidente', onc:'Coincidente', fix:'Fija' };
+const REL_SYM = { sym:'S', h:'H', v:'V', hp:'H', vp:'V', par:'∥', perp:'⊥', eq:'=', col:'≡', conc:'◎', tan:'T', mid:'M', onl:'C', onc:'C', fix:'F' };
+const REL_NAME = { sym:'Simétrica', h:'Horizontal', v:'Vertical', hp:'Horizontal', vp:'Vertical', par:'Paralela', perp:'Perpendicular', eq:'Igual', col:'Colineal', conc:'Concéntrica', tan:'Tangente', mid:'Punto medio', onl:'Coincidente', onc:'Coincidente', fix:'Fija' };
 function skSelParts(){
   const S = [...ssel], lines = [], circs = [], pts = [], dims = [], rels = [], others = [];
   for (const o of S){
@@ -2144,7 +2182,8 @@ function skSelParts(){
     else if (SK.rels.includes(o)) rels.push(o);
     else others.push(o);
   }
-  return { lines, circs, pts, dims, rels, n:S.length };
+  const up = [...new Set(pts)];
+  return { lines, circs, pts:up, dims, rels, n:lines.length + circs.length + up.length + dims.length + rels.length + others.length };
 }
 function skTry(label, fn, redundant){
   const res = skMutate(label, fn, { checkRedundant:redundant !== false });
@@ -2170,9 +2209,27 @@ function skPreRotate(e, angles){
   for (const q of moved){ const dx = q.x-piv[0], dy = q.y-piv[1]; q.x = piv[0] + dx*c - dy*s2; q.y = piv[1] + dx*s2 + dy*c; }
 }
 const lineAng = e => Math.atan2(e.p[1].y-e.p[0].y, e.p[1].x-e.p[0].x);
+/* Añade varias relaciones de una en una: se salta las que ya se cumplen y las que chocan, y todo queda en un solo paso de deshacer */
+function skAddEach(label, makers){
+  const before = skSnapshot(); let ok = 0, red = 0, bad = 0;
+  for (const mk of makers){
+    const s0 = skSnapshot(), m0 = SKA.m, r0 = SKA.rank;
+    mk();
+    const sol = skSolve(); skAnalyze();
+    if (!sol.ok){ skRestore(s0); skAnalyze(); bad++; continue; }
+    if (SKA.rank - r0 < SKA.m - m0){ skRestore(s0); skAnalyze(); red++; continue; }
+    ok++;
+  }
+  if (ok){ skPushUndo(before, label); ssel.clear(); }
+  if (!ok && bad) toast('No se puede: choca con otras cotas o relaciones', true);
+  else if (!ok) toast('Esa relación ya se cumple por otras cotas o relaciones', true);
+  else toast(label + (ok > 1 ? ` (${ok})` : '') + (red ? ` · ${red} ya se cumplían` : '') + (bad ? ` · ${bad} chocaban` : ''), !!bad);
+  updatePrompt(); dirty = true;
+}
 function skRelOptions(){
   const { lines, circs, pts, dims, rels, n } = skSelParts(), O = [];
   const only = k => n === k;
+  const each = (label, makers) => O.push([label, () => skAddEach(label, makers)]);
   if (rels.length && n === rels.length){ O.push(['Borrar relación', () => skDeleteSel()]); return O; }
   if (dims.length === 1 && n === 1){
     const D = dims[0];
@@ -2183,33 +2240,60 @@ function skRelOptions(){
       updatePrompt();
     }]);
   }
-  if (lines.length === 1 && only(1)){ O.push(['Horizontal', () => skTry('Horizontal', () => { skPreRotate(lines[0], [0, Math.PI]); SK.rels.push({ t:'h', e:[lines[0]] }); })]); O.push(['Vertical', () => skTry('Vertical', () => { skPreRotate(lines[0], [Math.PI/2, -Math.PI/2]); SK.rels.push({ t:'v', e:[lines[0]] }); })]); }
-  if (lines.length >= 2 && only(lines.length)){
-    O.push(['Paralela', () => skTry('Paralela', () => { const a0 = lineAng(lines[0]); for (let i=1;i<lines.length;i++){ skPreRotate(lines[i], [a0, a0+Math.PI]); SK.rels.push({ t:'par', e:[lines[0], lines[i]] }); } })]);
-    if (lines.length === 2){ O.push(['Perpendicular', () => skTry('Perpendicular', () => { const a0 = lineAng(lines[0]); skPreRotate(lines[1], [a0+Math.PI/2, a0-Math.PI/2]); SK.rels.push({ t:'perp', e:[lines[0], lines[1]] }); })]); O.push(['Colineal', () => skTry('Colineal', () => SK.rels.push({ t:'col', e:[lines[0], lines[1]] }))]); }
-    O.push(['Igual', () => skTry('Igual', () => { for (let i=1;i<lines.length;i++) SK.rels.push({ t:'eq', e:[lines[0], lines[i]] }); })]);
+  /* relaciones que ya tiene el elemento seleccionado: se pueden quitar */
+  if (n === 1 && (lines.length || circs.length || pts.length)){
+    const el = lines[0] || circs[0], pt = pts[0];
+    for (const r of SK.rels){
+      const has = el ? ((r.e||[]).includes(el) || (r.t === 'fix' && el.p.some(p => (r.p||[]).includes(p)))) : (r.p||[]).includes(pt);
+      if (has) O.push(['✕ ' + (REL_NAME[r.t] || r.t), () => { skMutate('Quitar relación', () => { SK.rels = SK.rels.filter(x => x !== r); }); updatePrompt(); dirty = true; }]);
+    }
   }
-  if (lines.length === 1 && circs.length === 1 && only(2)) O.push(['Tangente', () => skTry('Tangente', () => SK.rels.push({ t:'tan', e:[lines[0], circs[0]], s:Math.sign(skCross(lines[0], circs[0].p[0])) || 1 }))]);
+  /* simetría: elementos + un eje constructivo */
+  { const axes = lines.filter(l => l.cons);
+    if (axes.length === 1 && n > 1 && !pts.length) O.push(['Simetría', () => { const ax = axes[0], S = [...lines, ...circs]; ssel.clear(); const r = skMutate('Simetría', () => skMirror(ax, S)); if (r !== 'ok') toast('La simetría choca con otras relaciones', true); updatePrompt(); }]);
+    if (pts.length === 2 && lines.length === 1 && n === 3) each('Simétrica', [() => SK.rels.push({ t:'sym', p:[pts[0], pts[1]], e:[lines[0]] })]);
+  }
+  /* solo líneas (una o varias) */
+  if (lines.length && only(lines.length)){
+    each('Horizontal', lines.map(l => () => { skPreRotate(l, [0, Math.PI]); SK.rels.push({ t:'h', e:[l] }); }));
+    each('Vertical', lines.map(l => () => { skPreRotate(l, [Math.PI/2, -Math.PI/2]); SK.rels.push({ t:'v', e:[l] }); }));
+    if (lines.length >= 2){
+      const L0 = lines[0], rest = lines.slice(1);
+      each('Paralela', rest.map(l => () => { const a0 = lineAng(L0); skPreRotate(l, [a0, a0+Math.PI]); SK.rels.push({ t:'par', e:[L0, l] }); }));
+      if (lines.length === 2) each('Perpendicular', [() => { const a0 = lineAng(L0); skPreRotate(lines[1], [a0+Math.PI/2, a0-Math.PI/2]); SK.rels.push({ t:'perp', e:[L0, lines[1]] }); }]);
+      each('Igual', rest.map(l => () => SK.rels.push({ t:'eq', e:[L0, l] })));
+      each('Colineal', rest.map(l => () => { const a0 = lineAng(L0); skPreRotate(l, [a0, a0+Math.PI]); SK.rels.push({ t:'col', e:[L0, l] }); }));
+    }
+  }
+  /* líneas y círculos: tangente entre cada línea y cada círculo */
+  if (lines.length && circs.length && only(lines.length + circs.length) && (lines.length === 1 || circs.length === 1))
+    each('Tangente', lines.flatMap(l => circs.map(c => () => SK.rels.push({ t:'tan', e:[l, c], s:Math.sign(skCross(l, c.p[0])) || 1 }))));
+  /* solo círculos y arcos */
   if (circs.length >= 2 && only(circs.length)){
-    O.push(['Concéntrica', () => skTry('Concéntrica', () => { for (let i=1;i<circs.length;i++) SK.rels.push({ t:'conc', e:[circs[0], circs[i]] }); })]);
-    O.push(['Igual', () => skTry('Igual', () => { for (let i=1;i<circs.length;i++) SK.rels.push({ t:'eq', e:[circs[0], circs[i]] }); })]);
-    if (circs.length === 2) O.push(['Tangente', () => skTry('Tangente', () => {
-      const [a,b] = circs, d = dist(XY(a.p[0]), XY(b.p[0])), ext = Math.abs(d-(skR(a)+skR(b))) <= Math.abs(d-Math.abs(skR(a)-skR(b)));
-      SK.rels.push({ t:'tan', e:[a,b], k:ext ? 'ext' : 'int', s:Math.sign(skR(a)-skR(b)) || 1 });
-    })]);
+    const C0 = circs[0], rest = circs.slice(1);
+    each('Concéntrica', rest.map(c => () => SK.rels.push({ t:'conc', e:[C0, c] })));
+    each('Igual', rest.map(c => () => SK.rels.push({ t:'eq', e:[C0, c] })));
+    each('Tangente', rest.map(c => () => {
+      const d = dist(XY(C0.p[0]), XY(c.p[0])), ext = Math.abs(d-(skR(C0)+skR(c))) <= Math.abs(d-Math.abs(skR(C0)-skR(c)));
+      SK.rels.push({ t:'tan', e:[C0, c], k:ext ? 'ext' : 'int', s:Math.sign(skR(C0)-skR(c)) || 1 });
+    }));
   }
-  if (pts.length === 1 && lines.length === 1 && only(2)){
-    O.push(['Punto medio', () => skTry('Punto medio', () => SK.rels.push({ t:'mid', p:[pts[0]], e:[lines[0]] }))]);
-    O.push(['Coincidente', () => skTry('Coincidente', () => SK.rels.push({ t:'onl', p:[pts[0]], e:[lines[0]] }))]);
+  /* puntos sobre una o varias líneas */
+  if (pts.length && lines.length && only(pts.length + lines.length) && (lines.length === 1 || pts.length === 1)){
+    if (pts.length === 1 && lines.length === 1) each('Punto medio', [() => SK.rels.push({ t:'mid', p:[pts[0]], e:[lines[0]] })]);
+    each(lines.length > 1 ? 'Intersección' : 'Coincidente', pts.flatMap(p => lines.filter(l => !l.p.includes(p)).map(l => () => SK.rels.push({ t:'onl', p:[p], e:[l] }))));
   }
-  if (pts.length === 1 && circs.length === 1 && only(2)){
-    O.push(['Coincidente', () => skTry('Coincidente', () => SK.rels.push({ t:'onc', p:[pts[0]], e:[circs[0]] }))]);
-    O.push(['Al centro', () => skTry('Coincidente con el centro', () => skMerge(circs[0].p[0], pts[0]), false)]);
+  /* puntos sobre un círculo */
+  if (pts.length && circs.length === 1 && only(pts.length + 1)){
+    each('Coincidente', pts.filter(p => !circs[0].p.includes(p)).map(p => () => SK.rels.push({ t:'onc', p:[p], e:[circs[0]] })));
+    if (pts.length === 1) O.push(['Al centro', () => skTry('Coincidente con el centro', () => skMerge(circs[0].p[0], pts[0]), false)]);
   }
-  if (pts.length === 2 && only(2)){
-    O.push(['Coincidente', () => skTry('Coincidente', () => skMerge(pts[0], pts[1]), false)]);
-    O.push(['Horizontal', () => skTry('Horizontal', () => SK.rels.push({ t:'hp', p:[pts[0], pts[1]] }))]);
-    O.push(['Vertical', () => skTry('Vertical', () => SK.rels.push({ t:'vp', p:[pts[0], pts[1]] }))]);
+  /* solo puntos (dos o más) */
+  if (pts.length >= 2 && only(pts.length)){
+    const keep = pts.find(p => p.origin) || pts.find(p => p.fix) || pts[0], others = pts.filter(p => p !== keep);
+    O.push(['Coincidente', () => skTry(`Coincidente (${pts.length} puntos)`, () => { for (const p of others) skMerge(keep, p); }, false)]);
+    each('Horizontal', others.map(p => () => SK.rels.push({ t:'hp', p:[keep, p] })));
+    each('Vertical', others.map(p => () => SK.rels.push({ t:'vp', p:[keep, p] })));
   }
   const geo = [...lines, ...circs];
   if (geo.length && n === geo.length) O.push([geo.every(e => e.cons) ? 'Normal' : 'Constructiva', () => { const on = !geo.every(e => e.cons); skMutate('Construcción', () => { for (const e of geo) e.cons = on; }); ssel.clear(); updatePrompt(); }]);
@@ -2221,19 +2305,32 @@ function skRelOptions(){
   return O;
 }
 
+/* ---------- Escalar todo el croquis ---------- */
+const skCanScale = () => SK.ents.length > 1 && !SK.rels.some(r => r.t === 'fix');
+function skScalePivot(D){
+  if (SK.ents.some(e => e.p.some(p => p.origin))) return [0,0];
+  const p = (D.p && D.p[0]) || (D.e && D.e[0] && D.e[0].p[0]);
+  return p ? XY(p) : [0,0];
+}
+function skScaleAll(k, piv, except){
+  for (const p of SK.pts){ if (p.origin) continue; p.x = piv[0] + (p.x-piv[0])*k; p.y = piv[1] + (p.y-piv[1])*k; }
+  for (const e of SK.ents) if (e.t === 'circle') e.r *= k;
+  for (const d of SK.dims){ d.off = mulv(d.off, k); if (d !== except && !d.driven && d.t !== 'ang') d.v *= k; }
+}
+
 /* ---------- Comandos del croquis ---------- */
 function startGen(id, label, gen){ if (run) cancelCmd(true); overlay = null; $('#result').hidden = true; lastCmd = CMDS[id] ? id : lastCmd; log(label); run = { id, gen }; renderPalette(); step(undefined); }
 function* skLine(cons){
   let r = yield P_(cons ? 'Primer punto del eje' : 'Primer punto de la línea', { sk:true }); if (!r.pt) return;
-  const first = r; let A = null;
+  const first = r; let A = null, chainStart = null;
   for (;;){
     const base = A ? XY(A) : first.pt;
     r = yield P_('Siguiente punto (Intro para terminar)', { sk:true, base, preview:p => [mkLine(base, p)] });
     if (!r.pt) return;
     if (dist(base, r.pt) < 1e-9) continue;
-    let B = null; const end = r.snap && r.snap.kind === 'pt';
+    let B = null; const end = r.snap && r.snap.kind === 'pt' && (r.snap.pt === A || (A && SK.ents.some(e => e.p.includes(r.snap.pt) && e.p.includes(A))) || (!A && first.snap && first.snap.pt === r.snap.pt) || r.snap.pt === chainStart);
     const res = skMutate(cons ? 'Eje' : 'Línea', () => {
-      if (!A) A = skPointFrom(first);
+      if (!A){ A = skPointFrom(first); chainStart = A; }
       B = skPointFrom(r); if (B === A) return;
       const e = { t:'line', p:[A,B] }; if (cons) e.cons = true; SK.ents.push(e);
       if (r.snap && r.snap.h) SK.rels.push({ t:'h', e:[e] });
@@ -2313,24 +2410,41 @@ function* skSmartDim(){
     if (!r.pt) return;
     const D = skBuildDim(a, b, r.pt);
     if (!D){ toast('No sé acotar eso. Prueba con una línea, un círculo, dos puntos o dos líneas', true); continue; }
-    const cur = D.v;
-    r = yield V_('Valor de la cota', { kind:'num', def:+cur.toFixed(6), noPick:true, edit:true, pend:D });
+    const cur = D.v, isLen = D.t !== 'ang';
+    const first = isLen && skCanScale() && !SK.dims.some(d => !d.driven && d.t !== 'ang');
+    const canScale = isLen && skCanScale();
+    const askV = (msg, opts) => V_(msg, { kind:'num', def:+cur.toFixed(6), noPick:true, edit:true, opts, pend:D });
+    r = yield askV(first ? 'Valor de la cota (primera cota: se escala todo el croquis)' : 'Valor de la cota', canScale ? (first ? [['S','Solo este elemento']] : [['E','Escalar todo']]) : []);
+    let scale = first;
+    if (r.kw === 'S'){ scale = false; r = yield askV('Valor de la cota (solo cambia este elemento)'); }
+    else if (r.kw === 'E'){ scale = true; r = yield askV('Valor de la cota (se escala todo el croquis)'); }
     if (r.val === undefined) continue;
     if (!(r.val > 0) || (D.t === 'ang' && r.val >= 180)){ toast(D.t === 'ang' ? 'El ángulo tiene que estar entre 0 y 180°' : 'La cota tiene que ser mayor que cero', true); continue; }
+    const off0 = D.off.slice();
     D.v = r.val;
-    const res = skMutate('Cota', () => SK.dims.push(D), { checkRedundant:true });
+    let res;
+    if (scale){
+      const k = r.val/cur, piv = skScalePivot(D);
+      res = skMutate('Cota y escala', () => { skScaleAll(k, piv, D); D.off = mulv(off0, k); SK.dims.push(D); }, { checkRedundant:true });
+      if (res === 'ok' && Math.abs(k-1) > 1e-9) toast(`Todo el croquis escalado × ${nf(k,4)} para que no se deforme`);
+    } else res = skMutate('Cota', () => SK.dims.push(D), { checkRedundant:true });
     if (res !== 'ok'){
-      D.driven = true; D.v = cur; skMutate('Cota de referencia', () => SK.dims.push(D));
+      D.driven = true; D.v = cur; D.off = off0; skMutate('Cota de referencia', () => SK.dims.push(D));
       toast(res === 'redundant' ? 'Esa medida ya está definida: la he puesto como cota de referencia, entre paréntesis' : 'Con ese valor el croquis no se puede resolver: la he puesto como cota de referencia', true);
     }
   }
 }
 function* skEditDim(D){
   if (D.driven){ toast('Es una cota de referencia. Selecciónala y pulsa «Hacer conductora» para poder cambiarla'); return; }
-  const r = yield V_('Nuevo valor de la cota', { kind:'num', def:+D.v.toFixed(6), noPick:true, edit:true });
+  const canScale = D.t !== 'ang' && skCanScale();
+  const ask = msg => V_(msg, { kind:'num', def:+D.v.toFixed(6), noPick:true, edit:true, dimRef:D, opts:canScale && msg === 'Nuevo valor de la cota' ? [['E','Escalar todo']] : [] });
+  let r = yield ask('Nuevo valor de la cota'), scale = false;
+  if (r.kw === 'E'){ scale = true; r = yield ask('Nuevo valor (se escala todo el croquis)'); }
   if (r.val === undefined) return;
   if (!(r.val > 0) || (D.t === 'ang' && r.val >= 180)){ toast('Ese valor no vale para esta cota', true); return; }
-  const res = skMutate('Cota', () => { D.v = r.val; });
+  let res;
+  if (scale){ const k = r.val/D.v, piv = skScalePivot(D); res = skMutate('Escalar croquis', () => { skScaleAll(k, piv, D); D.v = r.val; }); if (res === 'ok') toast(`Todo el croquis escalado × ${nf(k,4)}`); }
+  else res = skMutate('Cota', () => { D.v = r.val; });
   if (res !== 'ok') toast('Con ese valor el croquis no se puede resolver', true);
 }
 function* skRelHelp(){ ssel.clear(); toast('Selecciona elementos del croquis y elige la relación en la barra de abajo', false, 4000); }
@@ -2426,6 +2540,298 @@ function drawSketch(){
   }
   g.restore();
 }
+/* ================= Croquis: herramientas de edición ================= */
+let skLastFillet = 5, skLastSides = 6, skLastOff = 5;
+function skPrim(e){
+  if (e.t === 'line') return { k:'L', a:XY(e.p[0]), b:XY(e.p[1]) };
+  if (e.t === 'circle') return { k:'A', o:XY(e.p[0]), r:e.r, s:0, sw:TAU, full:true };
+  if (e.t === 'arc'){ const [c,a,b] = e.p, a0 = Math.atan2(a.y-c.y, a.x-c.x); let sw = normA(Math.atan2(b.y-c.y, b.x-c.x)-a0); if (sw < 1e-12) sw = TAU; return { k:'A', o:XY(c), r:skR(e), s:a0, sw }; }
+  return null;
+}
+function skCuts(e){
+  const P = skPrim(e), out = [];
+  for (const o of SK.ents){
+    if (o === e || o.t === 'point') continue;
+    const Q = skPrim(o); if (!Q) continue;
+    for (const r of interPrims(P, Q)) if (inR(P, r.tp, 1e-7) && inR(Q, r.tq, 1e-7)) out.push({ t:P.full ? r.tp : Math.min(1, Math.max(0, r.tp)), by:o, pt:r.pt });
+  }
+  return out.sort((a,b) => a.t - b.t);
+}
+function skCutPoint(c){
+  const ex = SK.pts.find(q => Math.abs(q.x-c.pt[0]) < 1e-7 && Math.abs(q.y-c.pt[1]) < 1e-7);
+  if (ex) return ex;
+  const q = skNewPt(c.pt[0], c.pt[1]);
+  if (c.by) SK.rels.push({ t:c.by.t === 'line' ? 'onl' : 'onc', p:[q], e:[c.by] });
+  return q;
+}
+function skTrimAt(e, w){
+  const P = skPrim(e); if (!P) return false;
+  const tp = closestOnPrim(P, w).t, eps = 1e-7;
+  const C = skCuts(e).filter(c => P.full || (c.t > eps && c.t < 1-eps));
+  if (P.full){
+    if (C.length < 2){ SK.ents = SK.ents.filter(x => x !== e); skCleanup(); return true; }
+    let lo = C.filter(c => c.t < tp).pop() || C[C.length-1], hi = C.find(c => c.t > tp) || C[0];
+    if (lo === hi) return false;
+    const qh = skCutPoint(hi), ql = skCutPoint(lo);
+    e.t = 'arc'; e.p = [e.p[0], qh, ql]; delete e.r; skCleanup(); return true;
+  }
+  let lo = null, hi = null;
+  for (const c of C){ if (c.t < tp - 1e-9) lo = c; else if (c.t > tp + 1e-9 && !hi) hi = c; }
+  if (!lo && !hi){ SK.ents = SK.ents.filter(x => x !== e); skCleanup(); return true; }
+  if (e.t === 'line'){
+    const [a,b] = e.p;
+    if (lo && hi){ const q1 = skCutPoint(lo), q2 = skCutPoint(hi); e.p = [a,q1]; const e2 = { t:'line', p:[q2,b] }; if (e.cons) e2.cons = true; SK.ents.push(e2); SK.rels.push({ t:'col', e:[e,e2] }); }
+    else if (lo) e.p = [a, skCutPoint(lo)];
+    else e.p = [skCutPoint(hi), b];
+  } else {
+    const [c,a,b] = e.p;
+    if (lo && hi){ const q1 = skCutPoint(lo), q2 = skCutPoint(hi); e.p = [c,a,q1]; const e2 = { t:'arc', p:[c,q2,b] }; SK.ents.push(e2); }
+    else if (lo) e.p = [c, a, skCutPoint(lo)];
+    else e.p = [c, skCutPoint(hi), b];
+  }
+  skCleanup(); return true;
+}
+function skExtendAt(e, w){
+  if (e.t !== 'line' && e.t !== 'arc') return 'tipo';
+  const P = skPrim(e), atEnd = closestOnPrim(P, w).t > 0.5;
+  const endPt = e.t === 'line' ? (atEnd ? e.p[1] : e.p[0]) : (atEnd ? e.p[2] : e.p[1]);
+  if (SK.ents.some(o => o !== e && o.p.includes(endPt))) return 'unido';
+  let best = null;
+  for (const o of SK.ents){
+    if (o === e || o.t === 'point') continue;
+    const Q = skPrim(o); if (!Q) continue;
+    for (const r of interPrims(P, Q)){
+      if (!inR(Q, r.tq, 1e-7)) continue;
+      let ext;
+      if (P.k === 'L'){ const t = r.tp; if (atEnd ? t <= 1+1e-9 : t >= -1e-9) continue; ext = atEnd ? t-1 : -t; }
+      else { const ang = Math.atan2(r.pt[1]-P.o[1], r.pt[0]-P.o[0]); ext = atEnd ? normA(ang-(P.s+P.sw)) : normA(P.s-ang); if (ext < 1e-9 || P.sw + ext > TAU-1e-9) continue; }
+      if (!best || ext < best.ext) best = { ext, pt:r.pt, by:o };
+    }
+  }
+  if (!best) return 'nada';
+  endPt.x = best.pt[0]; endPt.y = best.pt[1];
+  SK.rels.push({ t:best.by.t === 'line' ? 'onl' : 'onc', p:[endPt], e:[best.by] });
+  return 'ok';
+}
+function* skTrim(){
+  for (;;){
+    const r = yield E_('Recortar: toca la parte que sobra (Intro para terminar)', { skPick:true });
+    if (!r.sk) return;
+    const e = r.sk.kind === 'ent' ? r.sk.obj : null;
+    if (!e || e.t === 'point'){ toast('Toca una línea, un arco o un círculo', true); continue; }
+    const w = toWorld(cursor ? cursor.ax : 0, cursor ? cursor.ay : 0), pick = r.pt || w;
+    const res = skMutate('Recortar', () => skTrimAt(e, pick));
+    if (res !== 'ok') toast('No se ha podido recortar ahí', true);
+  }
+}
+function* skExtend(){
+  for (;;){
+    const r = yield E_('Extender: toca la línea o el arco cerca del extremo que quieres alargar (Intro para terminar)', { skPick:true });
+    if (!r.sk) return;
+    const e = r.sk.kind === 'ent' ? r.sk.obj : null;
+    if (!e){ toast('Toca una línea o un arco', true); continue; }
+    let out = '';
+    const res = skMutate('Extender', () => { out = skExtendAt(e, r.pt); });
+    if (out === 'tipo') toast('Solo se pueden extender líneas y arcos', true);
+    else if (out === 'unido') toast('Ese extremo está unido a otro elemento', true);
+    else if (out === 'nada') toast('No hay nada en esa dirección hasta donde alargar', true);
+    else if (res !== 'ok') toast('Al extender choca con otras relaciones', true);
+  }
+}
+function skCornerOf(sk, w){
+  if (sk.kind === 'pt') return sk.obj;
+  if (sk.kind === 'ent' && sk.obj.t === 'line'){ const [a,b] = sk.obj.p; return dist(XY(a), w) < dist(XY(b), w) ? a : b; }
+  return null;
+}
+function* skFillet(cham){
+  let r = yield V_(cham ? 'Distancia del chaflán' : 'Radio del redondeo', { kind:'num', def:skLastFillet, noPick:true, edit:true });
+  if (!(r.val > 0)) return;
+  const R = r.val; skLastFillet = R;
+  for (;;){
+    r = yield E_(cham ? 'Chaflán: toca la esquina entre dos líneas (Intro para terminar)' : 'Redondeo: toca la esquina entre dos líneas (Intro para terminar)', { skPick:true });
+    if (!r.sk) return;
+    const V = skCornerOf(r.sk, r.pt || [0,0]);
+    const L = V ? SK.ents.filter(e => e.t === 'line' && e.p.includes(V)) : [];
+    if (L.length !== 2){ toast('Toca una esquina donde se junten exactamente dos líneas', true); continue; }
+    const oth = l => l.p[0] === V ? l.p[1] : l.p[0];
+    const A = oth(L[0]), B = oth(L[1]), u1 = unit([A.x-V.x, A.y-V.y]), u2 = unit([B.x-V.x, B.y-V.y]);
+    const th = Math.acos(Math.max(-1, Math.min(1, dot(u1,u2))));
+    if (th < 1e-3 || th > Math.PI-1e-3){ toast('Las dos líneas están alineadas', true); continue; }
+    const t = cham ? R : R/Math.tan(th/2);
+    if (t >= dist(XY(A),XY(V)) - 1e-9 || t >= dist(XY(B),XY(V)) - 1e-9){ toast('El ' + (cham ? 'chaflán' : 'radio') + ' es demasiado grande para esas líneas', true); continue; }
+    const T1 = add(XY(V), mulv(u1,t)), T2 = add(XY(V), mulv(u2,t));
+    const res = skMutate(cham ? 'Chaflán' : 'Redondeo', () => {
+      const q1 = skNewPt(T1[0],T1[1]), q2 = skNewPt(T2[0],T2[1]);
+      L[0].p = L[0].p.map(p => p === V ? q1 : p); L[1].p = L[1].p.map(p => p === V ? q2 : p);
+      if (cham){ SK.ents.push({ t:'line', p:[q1,q2] }); }
+      else {
+        const bis = unit(add(u1,u2)), C = add(XY(V), mulv(bis, R/Math.sin(th/2))), c = skNewPt(C[0], C[1]);
+        const ccw = (T1[0]-C[0])*(T2[1]-C[1]) - (T1[1]-C[1])*(T2[0]-C[0]) > 0;
+        const arc = { t:'arc', p:ccw ? [c,q1,q2] : [c,q2,q1] }; SK.ents.push(arc);
+        SK.rels.push({ t:'tan', e:[L[0],arc], s:Math.sign(skCross(L[0],c)) || 1 }, { t:'tan', e:[L[1],arc], s:Math.sign(skCross(L[1],c)) || 1 });
+        SK.dims.push({ t:'r', e:[arc], v:R, off:mulv(sub(XY(V), C), 1.8), driven:false });
+      }
+      skCleanup();
+    });
+    if (res !== 'ok') toast('Ese ' + (cham ? 'chaflán' : 'redondeo') + ' choca con otras relaciones', true);
+  }
+}
+function skMirror(axis, ents){
+  const map = new Map();
+  const mp = p => {
+    if (map.has(p)) return map.get(p);
+    if (Math.abs(skCross(axis, p)) < 1e-9){ map.set(p,p); return p; }
+    const f = skFoot(p, axis), q = skNewPt(2*f[0]-p.x, 2*f[1]-p.y);
+    map.set(p,q); SK.rels.push({ t:'sym', p:[p,q], e:[axis] }); return q;
+  };
+  for (const e of ents){
+    if (e === axis) continue;
+    if (e.t === 'line'){ const n = { t:'line', p:[mp(e.p[0]), mp(e.p[1])] }; if (e.cons) n.cons = true; SK.ents.push(n); }
+    else if (e.t === 'circle'){ const n = { t:'circle', p:[mp(e.p[0])], r:e.r }; if (e.cons) n.cons = true; SK.ents.push(n); SK.rels.push({ t:'eq', e:[e,n] }); }
+    else if (e.t === 'arc'){ const [c,s,t] = e.p; SK.ents.push({ t:'arc', p:[mp(c), mp(t), mp(s)] }); }
+    else if (e.t === 'point') SK.ents.push({ t:'point', p:[mp(e.p[0])] });
+  }
+}
+function* skMirrorCmd(){
+  const S = [...ssel].filter(o => SK.ents.includes(o)), axes = S.filter(e => e.t === 'line' && e.cons);
+  if (axes.length === 1 && S.length > 1){ const ax = axes[0]; ssel.clear(); const res = skMutate('Simetría', () => skMirror(ax, S)); if (res !== 'ok') toast('La simetría choca con otras relaciones', true); return; }
+  let r = yield E_('Simetría: toca el eje (una línea, mejor constructiva)', { skPick:true });
+  if (!r.sk || r.sk.kind !== 'ent' || r.sk.obj.t !== 'line'){ if (r.sk) toast('El eje tiene que ser una línea', true); return; }
+  const ax = r.sk.obj, picked = new Set();
+  for (;;){
+    r = yield E_(`Toca lo que quieres reflejar (${picked.size}) · Hecho para crear la simetría`, { skPick:true, hlsk:[ax, ...picked] });
+    if (!r.sk) break;
+    const o = r.sk.kind === 'pt' ? null : r.sk.obj; if (!o || o === ax) continue;
+    if (picked.has(o)) picked.delete(o); else picked.add(o);
+  }
+  if (!picked.size) return;
+  const res = skMutate('Simetría', () => skMirror(ax, [...picked]));
+  if (res !== 'ok') toast('La simetría choca con otras relaciones', true);
+}
+/* Equidistancia: ordena la cadena, la desfasa con offsetPline y la vuelve a croquis */
+function skChain(ents){
+  const list = ents.filter(e => e.t === 'line' || e.t === 'arc');
+  if (!list.length) return null;
+  const ends = e => e.t === 'line' ? [e.p[0], e.p[1]] : [e.p[1], e.p[2]];
+  const deg = new Map(); for (const e of list) for (const p of ends(e)) deg.set(p, (deg.get(p)||0)+1);
+  if ([...deg.values()].some(d => d > 2)) return null;
+  let start = list.find(e => ends(e).some(p => deg.get(p) === 1)) || list[0];
+  let from = ends(start).find(p => deg.get(p) === 1) || ends(start)[0];
+  const order = [], used = new Set();
+  let cur = start;
+  while (cur && !used.has(cur)){
+    used.add(cur); const [a,b] = ends(cur), fwd = a === from, to = fwd ? b : a;
+    order.push({ e:cur, from, to, fwd });
+    from = to; cur = list.find(e => !used.has(e) && ends(e).includes(from));
+  }
+  if (used.size !== list.length) return null;
+  const closed = order.length > 1 && order[order.length-1].to === order[0].from;
+  const pts = order.map(o => {
+    let b = 0;
+    if (o.e.t === 'arc'){ const P = skPrim(o.e); b = Math.tan(P.sw/4) * (o.fwd ? 1 : -1); }
+    return [o.from.x, o.from.y, b];
+  });
+  if (!closed){ const l = order[order.length-1].to; pts.push([l.x, l.y, 0]); }
+  return { order, closed, pl:{ t:'pline', pts, closed } };
+}
+function skFromPline(pl){
+  const P = pl.pts.map(v => skNewPt(v[0], v[1])), out = [], n = P.length, m = pl.closed ? n : n-1;
+  for (let i=0;i<m;i++){
+    const a = P[i], b = P[(i+1)%n], bu = pl.pts[i][2] || 0;
+    if (Math.abs(bu) < 1e-12) out.push({ t:'line', p:[a,b] });
+    else { const A = bulgeArc(a.x,a.y,b.x,b.y,bu), c = skNewPt(A.cx, A.cy); out.push({ t:'arc', p:A.sw > 0 ? [c,a,b] : [c,b,a] }); }
+  }
+  return out;
+}
+function* skOffset(){
+  let S = [...ssel].filter(o => SK.ents.includes(o) && o.t !== 'point');
+  if (!S.length){
+    const r = yield E_('Equidistancia: toca la línea, arco o círculo que quieres desfasar', { skPick:true });
+    if (!r.sk || r.sk.kind !== 'ent' || r.sk.obj.t === 'point') return;
+    S = [r.sk.obj];
+  }
+  ssel.clear();
+  let r = yield V_('Distancia de la equidistancia', { kind:'num', def:skLastOff, noPick:true, edit:true });
+  if (!(r.val > 0)) return; const d = r.val; skLastOff = d;
+  const circles = S.filter(e => e.t === 'circle'), ch = skChain(S.filter(e => e.t !== 'circle'));
+  if (S.some(e => e.t !== 'circle') && !ch){ toast('Para equidistancia elige elementos que formen una sola cadena unida', true); return; }
+  const prevEnts = side => {
+    const out = [];
+    if (ch){ const o = offsetPline(ch.pl, d, side); if (o) out.push({ ...o, l:'0', col:'L' }); }
+    for (const c of circles){ const rr = dist(side, XY(c.p[0])) < c.r ? c.r - d : c.r + d; if (rr > 0) out.push(mkCircle(XY(c.p[0]), rr)); }
+    return out;
+  };
+  r = yield P_('Indica hacia qué lado', { preview:prevEnts, hlsk:S }); if (!r.pt) return;
+  const side = r.pt, o = ch ? offsetPline(ch.pl, d, side) : null;
+  if (ch && !o){ toast('Esa cadena no se puede desfasar esa distancia hacia ese lado', true); return; }
+  const res = skMutate('Equidistancia', () => {
+    if (ch){
+      const ne = skFromPline(o); SK.ents.push(...ne);
+      if (ne.length === ch.order.length) ch.order.forEach((oo,i) => {
+        const a = oo.e, b = ne[i];
+        if (a.t === 'line' && b.t === 'line') SK.rels.push({ t:'par', e:[a,b] });
+        if (a.t === 'arc' && b.t === 'arc') SK.rels.push({ t:'conc', e:[a,b] });
+      });
+      const iL = ch.order.findIndex((oo,i) => oo.e.t === 'line' && ne[i] && ne[i].t === 'line');
+      if (iL >= 0 && ne.length === ch.order.length){ const a = ch.order[iL].e, b = ne[iL]; SK.dims.push({ t:'pl', p:[b.p[0]], e:[a], v:d, s:Math.sign(skCross(a, b.p[0])) || 1, off:mulv(skUv(a), dist(XY(a.p[0]),XY(a.p[1]))*0.25), driven:false }); }
+    }
+    for (const c of circles){
+      const rr = dist(side, XY(c.p[0])) < c.r ? c.r - d : c.r + d; if (!(rr > 0)) continue;
+      const n = { t:'circle', p:[c.p[0]], r:rr }; SK.ents.push(n);
+    }
+  });
+  if (res !== 'ok') toast('La equidistancia choca con otras relaciones', true);
+}
+function* skPolygon(){
+  let r = yield V_('Número de lados del polígono', { kind:'num', def:skLastSides, noPick:true, edit:true });
+  const n = Math.round(r.val || 0); if (n < 3 || n > 64){ if (r.val !== undefined) toast('Elige entre 3 y 64 lados', true); return; }
+  skLastSides = n;
+  r = yield P_('Centro del polígono', { sk:true }); if (!r.pt) return; const rc = r;
+  const vtx = (c, p) => { const R = dist(c,p), a0 = Math.atan2(p[1]-c[1], p[0]-c[0]); return Array.from({ length:n }, (_,i) => [c[0]+R*Math.cos(a0+i*TAU/n), c[1]+R*Math.sin(a0+i*TAU/n)]); };
+  r = yield P_('Un vértice (o escribe el radio)', { sk:true, base:rc.pt, preview:p => dist(rc.pt,p) > 1e-9 ? [mkPline(vtx(rc.pt,p), true), mkCircle(rc.pt, dist(rc.pt,p))] : [] }); if (!r.pt) return;
+  if (dist(rc.pt, r.pt) < 1e-9) return;
+  const V = vtx(rc.pt, r.pt), R = dist(rc.pt, r.pt);
+  skMutate('Polígono', () => {
+    const c = skPointFrom(rc), circ = { t:'circle', p:[c], r:R, cons:true }; SK.ents.push(circ);
+    const P = V.map(v => skNewPt(v[0], v[1])), L = P.map((p,i) => ({ t:'line', p:[p, P[(i+1)%n]] }));
+    SK.ents.push(...L);
+    for (const p of P) SK.rels.push({ t:'onc', p:[p], e:[circ] });
+    for (let i=1;i<n;i++) SK.rels.push({ t:'eq', e:[L[0], L[i]] });
+  });
+}
+function* skSlot(){
+  let r = yield P_('Centro del primer extremo de la ranura', { sk:true }); if (!r.pt) return; const r1 = r;
+  r = yield P_('Centro del segundo extremo', { sk:true, base:r1.pt, preview:p => [mkLine(r1.pt, p)] }); if (!r.pt) return; const r2 = r;
+  if (dist(r1.pt, r2.pt) < 1e-9) return;
+  const u = unit(sub(r2.pt, r1.pt)), nn = [-u[1], u[0]];
+  const geo = h => {
+    const n = mulv(nn, h), c1 = r1.pt, c2 = r2.pt, a1 = Math.atan2(n[1], n[0]);
+    return [mkLine(add(c1,n), add(c2,n)), mkLine(sub(c2,n), sub(c1,n)), mkArc(c1, h, a1, a1+Math.PI), mkArc(c2, h, a1+Math.PI, a1+TAU)];
+  };
+  r = yield P_('Ancho de la ranura (toca o escribe la mitad del ancho)', { noOrtho:true, preview:p => { const h = Math.abs(dot(sub(p, r1.pt), nn)); return h > 1e-9 ? geo(h) : []; } });
+  if (!r.pt) return;
+  const h = Math.abs(dot(sub(r.pt, r1.pt), nn)); if (!(h > 1e-9)) return;
+  skMutate('Ranura', () => {
+    const c1 = skPointFrom(r1), c2 = skPointFrom(r2), n = mulv(nn, h);
+    const A = skNewPt(c1.x+n[0], c1.y+n[1]), B = skNewPt(c2.x+n[0], c2.y+n[1]), C = skNewPt(c2.x-n[0], c2.y-n[1]), D = skNewPt(c1.x-n[0], c1.y-n[1]);
+    const top = { t:'line', p:[A,B] }, bot = { t:'line', p:[C,D] }, arc1 = { t:'arc', p:[c1, A, D] }, arc2 = { t:'arc', p:[c2, C, B] }, axis = { t:'line', p:[c1,c2], cons:true };
+    SK.ents.push(top, bot, arc1, arc2, axis);
+    for (const l of [top, bot]) for (const a of [arc1, arc2]) SK.rels.push({ t:'tan', e:[l, a], s:Math.sign(skCross(l, a.p[0])) || 1 });
+    SK.rels.push({ t:'eq', e:[arc1, arc2] });
+  });
+}
+Object.assign(CMDS, {
+  skpolygon:{ label:'Polígono', k:'POLIG', alias:['POLIG','POLIGONO','POLÍGONO'], fn:skPolygon, icon:'<path d="M12 3l8 6-3 10H7L4 9z"/>' },
+  skslot:   { label:'Ranura', k:'RAN', alias:['RAN','RANURA'], fn:skSlot, icon:'<rect x="3" y="8" width="18" height="8" rx="4"/>' },
+  sktrim:   { label:'Recortar', k:'RC2', alias:['RCC','RECORTARC'], fn:skTrim, icon:CMDS.trim.icon },
+  skextend: { label:'Extender', k:'EXC', alias:['EXC'], fn:skExtend, icon:CMDS.extend.icon },
+  skfillet: { label:'Redondeo', k:'RED', alias:['RED','REDONDEO','EMPALME','F'], fn:() => skFillet(false), icon:'<path d="M4 20V12a8 8 0 0 1 8-8h8"/>' },
+  skchamfer:{ label:'Chaflán', k:'CHA', alias:['CHA','CHAFLAN','CHAFLÁN'], fn:() => skFillet(true), icon:'<path d="M4 20V10l6-6h10"/>' },
+  skoffset: { label:'Equidistancia', k:'EQC', alias:['EQC'], fn:skOffset, icon:CMDS.offset.icon },
+  skmirror: { label:'Simetría', k:'SIC', alias:['SIC'], fn:skMirrorCmd, icon:CMDS.mirror.icon },
+});
+for (const id of ['skpolygon','skslot','sktrim','skextend','skfillet','skchamfer','skoffset','skmirror']) for (const a of CMDS[id].alias) if (!ALIAS[a] || !['F'].includes(a)) ALIAS[a] = id;
+{ const T = TABS.find(t => t.id === 'sketch'); T.tools = ['skdim','skline','skrect','skcircle','skarc','sktarc','skpolygon','skslot','skpoint','skcline','sktrim','skextend','skfillet','skchamfer','skoffset','skmirror','skrel','skexp']; }
 /* ================= Ejecución de comandos ================= */
 let run = null, lastCmd = null, lastPt = null, cursor = null, gesture = null, activeTab = 'draw';
 const cmdin = $('#cmdin');
@@ -2453,7 +2859,8 @@ function step(input){
   if (cursor) cursor = computeCursor(cursor.fx, cursor.fy, cursor.type, 0);
   updatePrompt(); dirty = true;
   if (run.req.type === 'value' && run.req.kind === 'text') setTimeout(() => cmdin.focus(), 0);
-  if (run.req.edit){ cmdin.value = String(+(+run.req.def).toFixed(3)).replace('.', ','); setTimeout(() => { cmdin.focus(); cmdin.select(); }, 0); }
+  if (run.req.edit && matchMedia('(pointer:fine)').matches){ showDimBox(run.req); }
+  else if (run.req.edit){ cmdin.value = String(+(+run.req.def).toFixed(3)).replace('.', ','); setTimeout(() => { cmdin.focus(); cmdin.select(); }, 0); }
 }
 function endCmd(){ run = null; sel.clear(); selDirty = true; updatePrompt(); renderPalette(); dirty = true; }
 function cancelCmd(silent){
@@ -2512,7 +2919,7 @@ function acceptAt(c){
       else { req.base = c.p; req.prompt = 'Segundo punto de la distancia'; updatePrompt(); dirty = true; }
       break;
     case 'ent': {
-      if (req.skPick){ const h = skPickAt(c.ax, c.ay, pickR(c.type), 'pe'); if (!h){ toast('Ahí no hay ninguna línea, círculo ni punto del croquis'); return; } step({ sk:h }); return; }
+      if (req.skPick){ const h = skPickAt(c.ax, c.ay, pickR(c.type), 'pe'); if (!h){ toast('Ahí no hay ninguna línea, círculo ni punto del croquis'); return; } step({ sk:h, pt:toWorld(c.ax, c.ay) }); return; }
       const h = pickAt(c.ax, c.ay, pickR(c.type), req.filter);
       if (!h){ toast('Ahí no hay ningún objeto que sirva para este comando'); return; }
       step({ ent:h.e, pt:toWorld(c.ax, c.ay) }); break;
@@ -2619,6 +3026,7 @@ function updateTitle(){
 function updateUndoBtns(){ $('#fUndo').disabled = !undoS.length; $('#fRedo').disabled = !redoS.length; }
 function updatePrompt(){
   const P = $('#cmdp'), O = $('#cmdopts'); O.textContent = '';
+  if (!(run && run.req && run.req.edit && matchMedia('(pointer:fine)').matches)) $('#dimbox').hidden = true;
   const btn = (html, fn, cls) => { const b = document.createElement('button'); b.type = 'button'; b.innerHTML = html; if (cls) b.className = cls; b.onclick = fn; O.append(b); };
   if (!run && skMode()){
     if (ssel.size){
@@ -2946,8 +3354,17 @@ function render(){
       const c = 16, gp = 4, x = cursor.ax, y = cursor.ay;
       g.beginPath(); g.moveTo(x-c,y); g.lineTo(x-gp,y); g.moveTo(x+gp,y); g.lineTo(x+c,y); g.moveTo(x,y-c); g.lineTo(x,y-gp); g.moveTo(x,y+gp); g.lineTo(x,y+c); g.stroke();
     }
+    if (cursor.ss && cursor.ss.guides) for (const q of cursor.ss.guides){ const [a,b] = [q, cursor.p].map(v => toScreen(v[0],v[1])); g.save(); g.strokeStyle = theme.sel; g.globalAlpha = .7; g.lineWidth = 1; g.setLineDash([2,3]); g.beginPath(); g.moveTo(a[0],a[1]); g.lineTo(b[0],b[1]); g.stroke(); g.restore(); }
+    if (req.sk && req.base && cursor.p && dist(req.base, cursor.p) > 1e-9){
+      const [bx,by] = req.base, [px,py] = cursor.p, sp = toScreen(px,py);
+      let t;
+      if (run.id === 'skrect') t = `${nf(Math.abs(px-bx),2)} × ${nf(Math.abs(py-by),2)}`;
+      else if (run.id === 'skcircle' || run.id === 'skpolygon') t = `R ${nf(dist(req.base, cursor.p),2)}`;
+      else { let a = deg(Math.atan2(py-by, px-bx)); if (a < 0) a += 360; t = `L ${nf(dist(req.base, cursor.p),2)} · ${nf(a,1)}°`; }
+      pill(t, sp[0]+14, sp[1]+22, 'left', theme.sel);
+    }
     if (cursor.ss && (cursor.ss.h || cursor.ss.v) && req.base){ const [a,b] = [req.base, cursor.p].map(q => toScreen(q[0],q[1])); g.save(); g.strokeStyle = theme.prev; g.lineWidth = 1; g.setLineDash([2,4]); g.beginPath(); g.moveTo(a[0],a[1]); g.lineTo(b[0],b[1]); g.stroke(); g.restore(); }
-    if (cursor.s){ const [sx,sy] = toScreen(cursor.s.p[0], cursor.s.p[1]); g.lineWidth = 2.2; if (cursor.s.t >= 0) marker(sx,sy,cursor.s.t); pill(cursor.s.label || SNAPNAME[cursor.s.t], sx+12, sy-18, 'left', cursor.ss ? theme.prev : undefined); }
+    if (cursor.s){ const [sx,sy] = toScreen(cursor.s.p[0], cursor.s.p[1]); g.lineWidth = 2.2; if (cursor.s.t >= 0) marker(sx,sy,cursor.s.t); const lbl = cursor.s.label !== undefined ? cursor.s.label : SNAPNAME[cursor.s.t]; if (lbl) pill(lbl, sx+12, sy-18, 'left', cursor.ss ? theme.prev : undefined); }
   }
   updateScaleBar();
 }
@@ -3061,6 +3478,28 @@ cv.addEventListener('dblclick', e => {
   const [x,y] = local(e), h = skPickAt(x, y, 10, 'd');
   if (h){ ssel.clear(); startGen('skdim', 'Editar cota', skEditDim(h.obj)); }
 });
+
+
+/* ================= Cuadro de valor junto a la cota (PC) ================= */
+function showDimBox(req){
+  const box = $('#dimbox'), inp = $('#dimin');
+  let sx, sy;
+  const D = req.pend || req.dimRef;
+  if (D){ const p = add(skDimAnchor(D), D.off); [sx, sy] = toScreen(p[0], p[1]); }
+  else if (cursor){ sx = cursor.ax; sy = cursor.ay; } else { sx = W/2; sy = H/2; }
+  box.hidden = false;
+  box.style.left = Math.max(8, Math.min(W - box.offsetWidth - 8, sx + 14)) + 'px';
+  box.style.top = Math.max(8, Math.min(H - box.offsetHeight - 8, sy - 18)) + 'px';
+  inp.value = String(+(+req.def).toFixed(3)).replace('.', ',');
+  setTimeout(() => { inp.focus(); inp.select(); }, 0);
+}
+$('#dimin').addEventListener('keydown', e => {
+  if (e.key === 'Enter'){ e.preventDefault(); const v = $('#dimin').value; $('#dimbox').hidden = true; submitText(v); }
+  else if (e.key === 'Escape'){ e.preventDefault(); $('#dimbox').hidden = true; cancelCmd(); }
+  e.stopPropagation();
+});
+$('#dimok').onclick = () => { const v = $('#dimin').value; $('#dimbox').hidden = true; submitText(v); };
+$('#dimx').onclick = () => { $('#dimbox').hidden = true; cancelCmd(); };
 
 /* ================= Arranque ================= */
 try { const b = localStorage.getItem('dxf-bg'); if (b){ wrap.dataset.bg = b; $('#bgSeg').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.bg === b)); } } catch(_){}
