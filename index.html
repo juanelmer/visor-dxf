@@ -71,7 +71,9 @@ button{font:inherit;color:inherit}
 #cv.pan{cursor:grabbing}
 .hud{position:absolute;top:8px;left:12px;font-family:var(--mono);font-size:12px;color:var(--muted);background:color-mix(in srgb,var(--surface) 82%,transparent);padding:4px 8px;border-radius:6px;pointer-events:none;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dimbox{position:absolute;z-index:12;display:flex;gap:4px;padding:5px;background:var(--raise);border:1.5px solid var(--sel);border-radius:8px;box-shadow:0 6px 18px rgb(0 0 0 / .2)}
-.dimbox input{width:92px;height:30px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font-family:var(--mono);font-size:14px}
+.dimres{align-self:center;font-family:var(--mono);font-size:12.5px;color:var(--sel);white-space:nowrap}
+.dimres:empty{display:none}
+.dimbox input{width:120px;height:30px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font-family:var(--mono);font-size:14px}
 .dimbox button{width:30px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--raise);cursor:pointer;font-size:14px}
 .dimbox #dimok{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 .skstat{position:absolute;top:36px;left:12px;max-width:calc(100% - 80px);font-size:12px;font-weight:600;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--surface) 88%,transparent);border:1px solid var(--line);pointer-events:none;color:var(--sel)}
@@ -192,7 +194,7 @@ button{font:inherit;color:inherit}
       <button id="fSnap" aria-label="Referencias a objetos" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="8" y="8" width="8" height="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span class="lbl">Referencias · F3</span></button>
     </div>
     <div class="result" id="result" hidden></div>
-    <div class="dimbox" id="dimbox" hidden><input id="dimin" inputmode="decimal" autocomplete="off" aria-label="Valor de la cota"><button type="button" id="dimok" aria-label="Aceptar">✓</button><button type="button" id="dimx" aria-label="Cancelar">✕</button></div>
+    <div class="dimbox" id="dimbox" hidden><input id="dimin" autocomplete="off" spellcheck="false" aria-label="Valor de la cota (admite operaciones)"><span id="dimres" class="dimres"></span><button type="button" id="dimok" aria-label="Aceptar">✓</button><button type="button" id="dimx" aria-label="Cancelar">✕</button></div>
     <div class="scalebar"><i id="sbar"></i><span id="slabel"></span></div>
     <div class="toast" id="toast" hidden></div>
     <div class="drop" id="drop" hidden>Suelta el archivo DXF</div>
@@ -250,7 +252,7 @@ button{font:inherit;color:inherit}
       <div class="body">
         <dl class="info" id="helpList"></dl>
         <p class="label">Entrada de valores</p>
-        <p class="note" style="margin-top:0"><kbd>25</kbd> distancia en la dirección del cursor · <kbd>100,50</kbd> coordenada absoluta · <kbd>@30,20</kbd> relativa al último punto · <kbd>@50&lt;30</kbd> 50 unidades a 30°.</p>
+        <p class="note" style="margin-top:0"><kbd>25</kbd> distancia en la dirección del cursor · <kbd>100,50</kbd> coordenada absoluta · <kbd>@30,20</kbd> relativa al último punto · <kbd>@50&lt;30</kbd> 50 unidades a 30°. En cotas y distancias puedes escribir operaciones: <kbd>(5*3)+12</kbd>, <kbd>100/4</kbd>, <kbd>2x(15+7,5)</kbd>.</p>
         <p class="label">En el PC</p>
         <p class="note" style="margin-top:0">Escribe el comando y pulsa <kbd>Intro</kbd> o <kbd>Espacio</kbd>. <kbd>Intro</kbd> sin nada repite el último. <kbd>Esc</kbd> cancela. Clic derecho = Intro. Arrastra con botón central o derecho para mover el plano; rueda para zoom. Arrastrar con el izquierdo en vacío hace una ventana de selección: hacia la derecha, objetos dentro; hacia la izquierda, objetos que toca. <kbd>Supr</kbd> borra la selección.</p>
         <p class="label">Croquis paramétrico</p>
@@ -2931,19 +2933,41 @@ function acceptAt(c){
     }
   }
 }
-function parseNum(s, comma){
-  const t = comma ? s.trim().replace(',', '.') : s.trim();
-  return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t) ? parseFloat(t) : null;
+/* Calculadora: + − × ÷ ^ y paréntesis, sin eval. Con comma=true la coma es separador decimal */
+function evalExpr(src, comma){
+  let s = String(src).trim().replace(/[×xX]/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\s+/g, '');
+  if (comma) s = s.replace(/,/g, '.');
+  if (!s) return null;
+  let i = 0;
+  const num = () => { const m = /^(\d+\.?\d*|\.\d+)/.exec(s.slice(i)); if (!m) throw 0; i += m[0].length; return parseFloat(m[0]); };
+  const factor = () => {
+    if (s[i] === '+'){ i++; return factor(); }
+    if (s[i] === '-'){ i++; return -factor(); }
+    let v;
+    if (s[i] === '('){ i++; v = expr(); if (s[i] !== ')') throw 0; i++; } else v = num();
+    if (s[i] === '^'){ i++; v = Math.pow(v, factor()); }
+    return v;
+  };
+  const term = () => {
+    let v = factor();
+    for (;;){
+      if (s[i] === '*'){ i++; v *= factor(); } else if (s[i] === '/'){ i++; v /= factor(); }
+      else if (s[i] === '('){ v *= factor(); } else return v;
+    }
+  };
+  const expr = () => { let v = term(); while (s[i] === '+' || s[i] === '-'){ const o = s[i++], w = term(); v = o === '+' ? v + w : v - w; } return v; };
+  try { const v = expr(); return i === s.length && isFinite(v) ? v : null; } catch (_){ return null; }
 }
+const isExpr = s => /[-+*/×x÷^()−]/i.test(String(s).trim().replace(/^[-+]/, ''));
+function parseNum(s, comma){ return evalExpr(s, comma); }
 function parsePoint(s, req){
   s = s.trim().replace(/\s+/g, '');
   let rel = false; if (s.startsWith('@')){ rel = true; s = s.slice(1); }
   const ref = (req && req.base) || lastPt || [0,0];
   if (rel && s === '') return ref;
-  let m = s.match(/^([-+]?\d*\.?\d+)<([-+]?\d*\.?\d+)$/);
-  if (m) return add(rel ? ref : [0,0], mulv(dir(rad(+m[2])), +m[1]));
-  m = s.match(/^([-+]?\d*\.?\d+),([-+]?\d*\.?\d+)$/);
-  if (m){ const v = [+m[1], +m[2]]; return rel ? add(ref, v) : v; }
+  if (s.includes('<')){ const [a, b, extra] = s.split('<'); const d = evalExpr(a), an = evalExpr(b); if (extra !== undefined || d === null || an === null) return null; return add(rel ? ref : [0,0], mulv(dir(rad(an)), d)); }
+  const parts = s.split(',');
+  if (parts.length === 2){ const x = evalExpr(parts[0]), y = evalExpr(parts[1]); if (x === null || y === null) return null; return rel ? add(ref, [x,y]) : [x,y]; }
   return null;
 }
 function submitText(raw){
@@ -2971,6 +2995,7 @@ function submitText(raw){
     if (n !== null && req.base){
       const c = cursor && cursor.p; let d = c && dist(c, req.base) > 1e-12 ? unit(sub(c, req.base)) : [1,0];
       if (ortho && !req.noOrtho) d = Math.abs(d[0]) >= Math.abs(d[1]) ? [Math.sign(d[0])||1, 0] : [0, Math.sign(d[1])||1];
+      if (isExpr(s)) log(`${s} = ${nf(n, 6)}`);
       const p = add(req.base, mulv(d, n)); lastPt = p; step({ pt:p, snap:req.sk ? skExactSnap(p) : undefined }); return;
     }
     const p = parsePoint(s, req);
@@ -2980,7 +3005,7 @@ function submitText(raw){
   if (req.type === 'value'){
     if (req.kind === 'text'){ step({ val:raw }); return; }
     if (req.kind === 'kw'){ toast('Elige una de las opciones', true); return; }
-    const n = parseNum(s, true); if (n !== null){ step({ val:n }); return; }
+    const n = parseNum(s, true); if (n !== null){ if (isExpr(s)) log(`${s} = ${nf(n, 6)}`); step({ val:n }); return; }
     toast('Escribe un número', true); return;
   }
   toast('Toca en el dibujo, o pulsa Hecho para terminar', true);
@@ -3490,9 +3515,13 @@ function showDimBox(req){
   box.hidden = false;
   box.style.left = Math.max(8, Math.min(W - box.offsetWidth - 8, sx + 14)) + 'px';
   box.style.top = Math.max(8, Math.min(H - box.offsetHeight - 8, sy - 18)) + 'px';
-  inp.value = String(+(+req.def).toFixed(3)).replace('.', ',');
+  inp.value = String(+(+req.def).toFixed(3)).replace('.', ','); $('#dimres').textContent = '';
   setTimeout(() => { inp.focus(); inp.select(); }, 0);
 }
+$('#dimin').addEventListener('input', () => {
+  const v = $('#dimin').value, r = evalExpr(v, true), out = $('#dimres');
+  out.textContent = isExpr(v) ? (r === null ? '…' : '= ' + nf(r, 4)) : '';
+});
 $('#dimin').addEventListener('keydown', e => {
   if (e.key === 'Enter'){ e.preventDefault(); const v = $('#dimin').value; $('#dimbox').hidden = true; submitText(v); }
   else if (e.key === 'Escape'){ e.preventDefault(); $('#dimbox').hidden = true; cancelCmd(); }
